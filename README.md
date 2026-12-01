@@ -8,7 +8,7 @@ The engine follows pnpm's architecture as a library: embed it in your build tool
 
 ```toml
 [dependencies]
-pnpm-guru = "0.5"
+pnpm-guru = "0.6"
 ```
 
 The `registry` feature (on by default) brings the HTTP client (`ureq` with native-tls). Disable default features for a network-free build; `flate2` and `tar` stay pure Rust.
@@ -34,6 +34,12 @@ println!("skipped: {:?}", report.skipped);
 ```
 
 The installer reads the project's package.json, resolves the dependency graph against packuments, downloads and integrity-checks each tarball, unpacks it into the content-addressable store, assembles pnpm's `.pnpm/<name>@<version>/node_modules/<name>` layout with top-level aliases, links package bins into `node_modules/.bin`, runs `preinstall`/`install`/`postinstall` scripts and writes pnpm-lock.yaml v9.
+
+## Conformance against live pnpm
+
+`tests/conformance.rs` replays fixtures produced by live pnpm 10: it installs the same `package.json` through the engine (against recorded tarballs and packument integrities) and requires the resulting `pnpm-lock.yaml` and `node_modules` layout to match the live output — importers (including workspace importers), package records, snapshots, the `.pnpm` layout with dependency links and the `.pnpm/node_modules` hoisted transitive links.
+
+Workspace discovery reads `pnpm-workspace.yaml` first (pnpm's primary format) and falls back to npm `workspaces` in `package.json`.
 
 ## Workspace, file: and link: dependencies
 

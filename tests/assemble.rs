@@ -38,7 +38,7 @@ fn integrity_mismatch_is_detected() {
 }
 
 #[test]
-fn assemble_links_files_and_creates_alias() {
+fn assemble_links_files_into_real_dir() {
     let base = temp_root("assemble");
     let store = ContentStore::new(base.join("store"));
     let mut manifest = PackageManifest::new("express", "4.18.2");
@@ -59,8 +59,6 @@ fn assemble_links_files_and_creates_alias() {
     assert!(assembled.real_dir.join("index.js").is_file());
     assert!(assembled.real_dir.join("package.json").is_file());
     assert_eq!(assembled.files_linked, 2);
-    let alias_index = assembled.alias_dir.join("index.js");
-    assert!(alias_index.is_file());
 }
 
 #[test]

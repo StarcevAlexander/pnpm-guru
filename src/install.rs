@@ -7,7 +7,7 @@ use crate::lockfile::{
     SnapshotRecord, parse_lockfile, write_lockfile,
 };
 use crate::manifest::PackageManifest;
-use crate::node_modules::{AssembleError, assemble, link_into};
+use crate::node_modules::{AssembleError, assemble, create_alias, link_into};
 use crate::package::PackageJson;
 use crate::registry::RegistryIndex;
 #[cfg(feature = "registry")]
@@ -128,7 +128,8 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
     let manifests_dir = node_modules.join(".pnpm-guru").join("manifests");
     fs::create_dir_all(&manifests_dir)?;
 
-    let workspace_packages = discover_workspaces(project, &root);
+    let workspace_packages =
+        discover_workspaces(project, &workspaces::patterns_for_project(project));
 
     let mut dependencies = root.production_dependencies();
     if !options.production {
@@ -178,8 +179,9 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
     };
 
     let peer_demands = collect_peer_demands(&resolved, &index, &locals, &mut report);
+    let mut auto_installed = BTreeSet::new();
     if !options.offline {
-        auto_install_peers(&mut resolved, &index, &peer_demands, &mut report);
+        auto_installed = auto_install_peers(&mut resolved, &index, &peer_demands, &mut report);
     }
 
     let mut installed: Vec<InstalledPackage> = Vec::new();
@@ -216,6 +218,9 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
             }
         };
         let assembled = assemble(&store, &manifest, &node_modules)?;
+        if dependencies.iter().any(|(dep, _)| dep == name) || auto_installed.contains(name) {
+            create_alias(&assembled.real_dir, &node_modules.join(name))?;
+        }
         let installed_json = read_package_json(&assembled.real_dir)?;
         let scripts_run = if options.offline || options.ignore_scripts {
             Vec::new()
@@ -247,11 +252,39 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
 
     report.installed = installed;
 
+    let pnpm_shared = node_modules.join(".pnpm").join("node_modules");
+    for (name, version) in &resolved {
+        if dependencies.iter().any(|(dep, _)| dep == name) {
+            continue;
+        }
+        let target = node_modules
+            .join(".pnpm")
+            .join(format!("{name}@{version}"))
+            .join("node_modules")
+            .join(name);
+        let _ = link_into(&pnpm_shared, name, &target);
+    }
+
     let mut lockfile = build_lockfile(&resolved, &index);
     lockfile.importers.insert(
         String::from("."),
         importer_entry(&dependencies, &locals, &resolved),
     );
+    for local in locals.values() {
+        if local.protocol != "workspace" {
+            continue;
+        }
+        let mut entry = ImporterEntry::default();
+        for (dep_name, specifier) in local.package_json.production_dependencies() {
+            let version = resolved.get(&dep_name).cloned();
+            entry
+                .dependencies
+                .insert(dep_name, DependencyEntry::new(specifier, version));
+        }
+        lockfile
+            .importers
+            .insert(normalize_importer_key(&local.relative), entry);
+    }
     fs::write(project.join("pnpm-lock.yaml"), write_lockfile(&lockfile)?)?;
     report.lockfile_written = true;
 
@@ -264,12 +297,10 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
     Ok(report)
 }
 
-fn discover_workspaces(project: &Path, root: &PackageJson) -> BTreeMap<String, WorkspacePackage> {
+fn discover_workspaces(project: &Path, patterns: &[String]) -> BTreeMap<String, WorkspacePackage> {
     let mut out = BTreeMap::new();
-    if let Some(patterns) = root.workspaces.clone().map(|w| w.patterns()) {
-        for package in workspaces::discover(project, &patterns) {
-            out.insert(package.name.clone(), package);
-        }
+    for package in workspaces::discover(project, patterns) {
+        out.insert(package.name.clone(), package);
     }
     out
 }
@@ -514,7 +545,8 @@ fn auto_install_peers(
     index: &RegistryIndex,
     demands: &[(String, String, String)],
     report: &mut InstallReport,
-) {
+) -> BTreeSet<String> {
+    let mut added = BTreeSet::new();
     for (peer, _range, required_by) in demands {
         if resolved.contains_key(peer) {
             continue;
@@ -528,7 +560,9 @@ fn auto_install_peers(
             continue;
         };
         resolved.insert(peer.clone(), best);
+        added.insert(peer.clone());
     }
+    added
 }
 
 fn latest_version_from_index(index: &RegistryIndex, name: &str) -> Option<String> {
@@ -841,6 +875,10 @@ fn build_lockfile(packages: &BTreeMap<String, String>, index: &RegistryIndex) ->
     lockfile.packages = records;
     lockfile.snapshots = snapshots;
     lockfile
+}
+
+fn normalize_importer_key(relative: &str) -> String {
+    relative.replace(std::path::MAIN_SEPARATOR_STR, "/")
 }
 
 fn importer_entry(

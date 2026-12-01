@@ -39,4 +39,4 @@ pub use resolution::{
 pub use semver_ext::{parse_range, parse_version, satisfies};
 pub use store::{ContentStore, sha256_hex};
 pub use tarball::{TarballError, UnpackedTarball, ssri_sha512, unpack_tarball};
-pub use workspaces::{WorkspacePackage, discover};
+pub use workspaces::{WorkspacePackage, discover, patterns_for_project};

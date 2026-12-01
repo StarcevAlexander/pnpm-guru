@@ -9,6 +9,29 @@ pub struct WorkspacePackage {
     pub package_json: PackageJson,
 }
 
+pub fn patterns_for_project(project_dir: &Path) -> Vec<String> {
+    if let Ok(raw) = std::fs::read_to_string(project_dir.join("pnpm-workspace.yaml"))
+        && let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&raw)
+        && let Some(list) = value.get("packages").and_then(|p| p.as_sequence())
+    {
+        let patterns: Vec<String> = list
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect();
+        if !patterns.is_empty() {
+            return patterns;
+        }
+    }
+    match std::fs::read_to_string(project_dir.join("package.json")) {
+        Ok(raw) => PackageJson::parse(&raw)
+            .ok()
+            .and_then(|package| package.workspaces)
+            .map(|workspaces| workspaces.patterns())
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
 pub fn discover(root_dir: &Path, patterns: &[String]) -> Vec<WorkspacePackage> {
     let mut out = Vec::new();
     for pattern in patterns {
