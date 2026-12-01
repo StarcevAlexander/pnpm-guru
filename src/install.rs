@@ -7,7 +7,7 @@ use crate::lockfile::{
     SnapshotRecord, parse_lockfile, write_lockfile,
 };
 use crate::manifest::PackageManifest;
-use crate::node_modules::{AssembleError, assemble};
+use crate::node_modules::{AssembleError, assemble, link_into};
 use crate::package::PackageJson;
 use crate::registry::RegistryIndex;
 #[cfg(feature = "registry")]
@@ -17,7 +17,8 @@ use crate::store::ContentStore;
 use crate::tarball::TarballError;
 #[cfg(feature = "registry")]
 use crate::tarball::unpack_tarball;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::workspaces::{self, WorkspacePackage};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -52,12 +53,30 @@ pub struct InstalledPackage {
     pub scripts_run: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerLink {
+    pub package: String,
+    pub version: String,
+    pub peer: String,
+    pub peer_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalPackage {
+    pub name: String,
+    pub version: String,
+    pub protocol: String,
+    pub source: String,
+}
+
 #[derive(Debug, Default)]
 pub struct InstallReport {
     pub installed: Vec<InstalledPackage>,
     pub skipped: Vec<Skipped>,
     pub conflicts: Vec<Conflict>,
     pub peer_requests: Vec<PeerRequest>,
+    pub peer_links: Vec<PeerLink>,
+    pub local_packages: Vec<LocalPackage>,
     pub lockfile_written: bool,
 }
 
@@ -92,6 +111,15 @@ pub enum InstallError {
     MissingTarball { name: String, version: String },
 }
 
+struct LocalDependency {
+    name: String,
+    version: String,
+    protocol: String,
+    source: PathBuf,
+    relative: String,
+    package_json: PackageJson,
+}
+
 pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport, InstallError> {
     let raw = fs::read_to_string(project.join("package.json"))?;
     let root = PackageJson::parse(&raw)?;
@@ -99,6 +127,8 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
     let store = ContentStore::new(node_modules.join(".pnpm-guru").join("store"));
     let manifests_dir = node_modules.join(".pnpm-guru").join("manifests");
     fs::create_dir_all(&manifests_dir)?;
+
+    let workspace_packages = discover_workspaces(project, &root);
 
     let mut dependencies = root.production_dependencies();
     if !options.production {
@@ -108,32 +138,33 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
 
     let mut report = InstallReport::default();
 
-    let mut unsupported = Vec::new();
-    let mut installable = Vec::new();
-    for (name, range) in &dependencies {
-        if range.starts_with("workspace:") {
-            unsupported.push((
-                name.clone(),
-                range.clone(),
-                SkippedReason::WorkspaceProtocol,
-            ));
-        } else if range.starts_with("file:") || range.starts_with("link:") {
-            let protocol = range.split(':').next().unwrap_or("").to_string();
-            unsupported.push((
-                name.clone(),
-                range.clone(),
-                SkippedReason::UnsupportedProtocol(protocol),
-            ));
-        } else {
-            installable.push((name.clone(), range.clone()));
-        }
-    }
+    let mut locals: BTreeMap<String, LocalDependency> = BTreeMap::new();
+    let mut extra_installable: Vec<(String, String)> = Vec::new();
+    collect_local_dependencies(
+        project,
+        &dependencies,
+        &workspace_packages,
+        &mut locals,
+        &mut extra_installable,
+        &mut report,
+    )?;
+    let mut installable: Vec<(String, String)> = dependencies
+        .iter()
+        .filter(|(_name, range)| {
+            !range.starts_with("workspace:")
+                && !range.starts_with("file:")
+                && !range.starts_with("link:")
+        })
+        .cloned()
+        .collect();
+    installable.extend(extra_installable);
+    let installable = sorted_unique(installable);
 
     if !options.offline && !options.ignore_scripts {
         run_root_script(&root, "preinstall", project, &node_modules)?;
     }
 
-    let (resolved, index) = if options.offline {
+    let (mut resolved, index) = if options.offline {
         resolve_offline(project, &installable, &mut report)?
     } else {
         #[cfg(feature = "registry")]
@@ -145,6 +176,11 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
             return Err(InstallError::RegistryDisabled);
         }
     };
+
+    let peer_demands = collect_peer_demands(&resolved, &index, &locals, &mut report);
+    if !options.offline {
+        auto_install_peers(&mut resolved, &index, &peer_demands, &mut report);
+    }
 
     let mut installed: Vec<InstalledPackage> = Vec::new();
     for (name, version) in &resolved {
@@ -196,19 +232,26 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
         });
     }
 
-    for (name, range, reason) in unsupported {
-        report.skipped.push(Skipped {
-            name,
-            range,
-            reason,
+    for local in locals.values() {
+        let local_installed = install_local(project, local, &node_modules)?;
+        installed.push(local_installed);
+        report.local_packages.push(LocalPackage {
+            name: local.name.clone(),
+            version: local.version.clone(),
+            protocol: local.protocol.clone(),
+            source: local.relative.clone(),
         });
     }
+
+    link_peer_and_dep_context(&resolved, &index, &locals, &node_modules, &mut report);
+
     report.installed = installed;
 
     let mut lockfile = build_lockfile(&resolved, &index);
-    lockfile
-        .importers
-        .insert(String::from("."), importer_entry(&dependencies, &resolved));
+    lockfile.importers.insert(
+        String::from("."),
+        importer_entry(&dependencies, &locals, &resolved),
+    );
     fs::write(project.join("pnpm-lock.yaml"), write_lockfile(&lockfile)?)?;
     report.lockfile_written = true;
 
@@ -219,6 +262,387 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
     }
 
     Ok(report)
+}
+
+fn discover_workspaces(project: &Path, root: &PackageJson) -> BTreeMap<String, WorkspacePackage> {
+    let mut out = BTreeMap::new();
+    if let Some(patterns) = root.workspaces.clone().map(|w| w.patterns()) {
+        for package in workspaces::discover(project, &patterns) {
+            out.insert(package.name.clone(), package);
+        }
+    }
+    out
+}
+
+fn collect_local_dependencies(
+    project: &Path,
+    root_dependencies: &[(String, String)],
+    workspace_packages: &BTreeMap<String, WorkspacePackage>,
+    locals: &mut BTreeMap<String, LocalDependency>,
+    extra_installable: &mut Vec<(String, String)>,
+    report: &mut InstallReport,
+) -> Result<(), InstallError> {
+    let mut queue: VecDeque<(String, String)> = VecDeque::new();
+    for (name, range) in root_dependencies {
+        if is_local_range(range) {
+            queue.push_back((name.clone(), range.clone()));
+        }
+    }
+    while let Some((name, range)) = queue.pop_front() {
+        if locals.contains_key(&name) {
+            continue;
+        }
+        let (protocol, target_relative) = match split_local_range(&range) {
+            Some(pair) => pair,
+            None => {
+                report.skipped.push(Skipped {
+                    name,
+                    range,
+                    reason: SkippedReason::UnsupportedProtocol(String::from("local")),
+                });
+                continue;
+            }
+        };
+        let Some(local) = build_local_dependency(
+            project,
+            &name,
+            &range,
+            &protocol,
+            &target_relative,
+            workspace_packages,
+            report,
+        )?
+        else {
+            continue;
+        };
+        for (dep_name, dep_range) in local
+            .package_json
+            .production_dependencies()
+            .into_iter()
+            .chain(local.package_json.dev_dependencies())
+        {
+            if is_local_range(&dep_range) {
+                queue.push_back((dep_name, dep_range));
+            } else {
+                extra_installable.push((dep_name, dep_range));
+            }
+        }
+        locals.insert(name, local);
+    }
+    Ok(())
+}
+
+fn is_local_range(range: &str) -> bool {
+    range.starts_with("workspace:") || range.starts_with("file:") || range.starts_with("link:")
+}
+
+fn split_local_range(range: &str) -> Option<(String, String)> {
+    let (protocol, rest) = range.split_once(':')?;
+    Some((protocol.to_string(), rest.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_local_dependency(
+    project: &Path,
+    name: &str,
+    range: &str,
+    protocol: &str,
+    target_relative: &str,
+    workspace_packages: &BTreeMap<String, WorkspacePackage>,
+    report: &mut InstallReport,
+) -> Result<Option<LocalDependency>, InstallError> {
+    match protocol {
+        "workspace" => {
+            let Some(package) = workspace_packages.get(name) else {
+                report.skipped.push(Skipped {
+                    name: name.to_string(),
+                    range: range.to_string(),
+                    reason: SkippedReason::WorkspaceProtocol,
+                });
+                return Ok(None);
+            };
+            let version = package.version.clone();
+            if specifier_mismatch(range, &version) {
+                report.skipped.push(Skipped {
+                    name: name.to_string(),
+                    range: range.to_string(),
+                    reason: SkippedReason::NoMatchingVersion,
+                });
+                return Ok(None);
+            }
+            Ok(Some(LocalDependency {
+                name: name.to_string(),
+                version,
+                protocol: String::from("workspace"),
+                source: package.dir.clone(),
+                relative: relative_to(project, &package.dir),
+                package_json: package.package_json.clone(),
+            }))
+        }
+        "file" | "link" => {
+            let target = project.join(target_relative);
+            let Ok(raw) = fs::read_to_string(target.join("package.json")) else {
+                report.skipped.push(Skipped {
+                    name: name.to_string(),
+                    range: range.to_string(),
+                    reason: SkippedReason::UnsupportedProtocol(protocol.to_string()),
+                });
+                return Ok(None);
+            };
+            let package_json = PackageJson::parse(&raw)?;
+            let target_name = package_json
+                .name
+                .clone()
+                .unwrap_or_else(|| name.to_string());
+            if target_name != name {
+                report.skipped.push(Skipped {
+                    name: name.to_string(),
+                    range: range.to_string(),
+                    reason: SkippedReason::InvalidRange(format!(
+                        "local package name is {target_name:?}, not {name:?}"
+                    )),
+                });
+                return Ok(None);
+            }
+            let version = package_json
+                .version
+                .clone()
+                .unwrap_or_else(|| String::from("0.0.0"));
+            Ok(Some(LocalDependency {
+                name: name.to_string(),
+                version,
+                protocol: protocol.to_string(),
+                source: target,
+                relative: target_relative.to_string(),
+                package_json,
+            }))
+        }
+        other => {
+            report.skipped.push(Skipped {
+                name: name.to_string(),
+                range: range.to_string(),
+                reason: SkippedReason::UnsupportedProtocol(other.to_string()),
+            });
+            Ok(None)
+        }
+    }
+}
+
+fn specifier_mismatch(range: &str, version: &str) -> bool {
+    let Some(inner) = range.strip_prefix("workspace:") else {
+        return false;
+    };
+    if inner == "*" || inner.is_empty() {
+        return false;
+    }
+    match (
+        node_semver::Range::parse(inner),
+        node_semver::Version::parse(version),
+    ) {
+        (Ok(requirement), Ok(actual)) => !requirement.satisfies(&actual),
+        _ => false,
+    }
+}
+
+fn relative_to(project: &Path, dir: &Path) -> String {
+    dir.strip_prefix(project)
+        .map(|rest| rest.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| dir.to_string_lossy().replace('\\', "/"))
+}
+
+fn install_local(
+    project: &Path,
+    local: &LocalDependency,
+    node_modules: &Path,
+) -> Result<InstalledPackage, InstallError> {
+    let _ = project;
+    if local.protocol == "link" {
+        link_into(node_modules, &local.name, &local.source)?;
+        let bins = link_bins(node_modules, &local.package_json, &local.source)?;
+        return Ok(InstalledPackage {
+            name: local.name.clone(),
+            version: local.version.clone(),
+            files: 0,
+            bins,
+            scripts_run: Vec::new(),
+        });
+    }
+    let context = node_modules
+        .join(".pnpm")
+        .join(format!("{}@{}", local.name, local.version))
+        .join("node_modules");
+    link_into(&context, &local.name, &local.source)?;
+    let real_dir = context.join(&local.name);
+    link_into(node_modules, &local.name, &real_dir)?;
+    let bins = link_bins(node_modules, &local.package_json, &real_dir)?;
+    Ok(InstalledPackage {
+        name: local.name.clone(),
+        version: local.version.clone(),
+        files: 0,
+        bins,
+        scripts_run: Vec::new(),
+    })
+}
+
+fn collect_peer_demands(
+    resolved: &BTreeMap<String, String>,
+    index: &RegistryIndex,
+    locals: &BTreeMap<String, LocalDependency>,
+    report: &mut InstallReport,
+) -> Vec<(String, String, String)> {
+    let mut demands: Vec<(String, String, String)> = Vec::new();
+    for (name, version) in resolved {
+        if let Some(entry) = index.entry(name, version) {
+            for (peer, range) in &entry.peer_dependencies {
+                demands.push((peer.clone(), range.clone(), name.clone()));
+            }
+        }
+    }
+    for local in locals.values() {
+        for (peer, range) in &local.package_json.peer_dependencies {
+            demands.push((peer.clone(), range.clone(), local.name.clone()));
+        }
+    }
+    demands.sort();
+    demands.dedup();
+    let _ = report;
+    demands
+}
+
+fn auto_install_peers(
+    resolved: &mut BTreeMap<String, String>,
+    index: &RegistryIndex,
+    demands: &[(String, String, String)],
+    report: &mut InstallReport,
+) {
+    for (peer, _range, required_by) in demands {
+        if resolved.contains_key(peer) {
+            continue;
+        }
+        let Some(best) = latest_version_from_index(index, peer) else {
+            report.peer_requests.push(PeerRequest {
+                name: peer.clone(),
+                range: String::from("*"),
+                required_by: required_by.clone(),
+            });
+            continue;
+        };
+        resolved.insert(peer.clone(), best);
+    }
+}
+
+fn latest_version_from_index(index: &RegistryIndex, name: &str) -> Option<String> {
+    let entries = index.packages.get(name)?;
+    let mut versions: Vec<node_semver::Version> = entries
+        .values()
+        .map(|entry| entry.version.clone())
+        .collect();
+    versions.sort();
+    versions.pop().map(|version| version.to_string())
+}
+
+fn link_peer_and_dep_context(
+    resolved: &BTreeMap<String, String>,
+    index: &RegistryIndex,
+    locals: &BTreeMap<String, LocalDependency>,
+    node_modules: &Path,
+    report: &mut InstallReport,
+) {
+    let link_target = |name: &str, version: &str| -> Option<PathBuf> {
+        let target = node_modules
+            .join(".pnpm")
+            .join(format!("{name}@{version}"))
+            .join("node_modules")
+            .join(name);
+        target.exists().then_some(target)
+    };
+    for (name, version) in resolved {
+        let context = node_modules
+            .join(".pnpm")
+            .join(format!("{name}@{version}"))
+            .join("node_modules");
+        let mut registry_deps: Vec<(String, String)> = Vec::new();
+        let mut peers: Vec<(String, String)> = Vec::new();
+        if let Some(entry) = index.entry(name, version) {
+            registry_deps.extend(
+                entry
+                    .dependencies
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+            peers.extend(
+                entry
+                    .peer_dependencies
+                    .keys()
+                    .cloned()
+                    .map(|k| (k, String::new())),
+            );
+        }
+        for (dep, _dep_range) in registry_deps {
+            let Some(dep_version) = resolved.get(&dep) else {
+                continue;
+            };
+            let Some(target) = link_target(&dep, dep_version) else {
+                continue;
+            };
+            let _ = link_into(&context, &dep, &target);
+        }
+        for (peer, _range) in &peers {
+            let Some(peer_version) = resolved.get(peer) else {
+                continue;
+            };
+            let Some(target) = link_target(peer, peer_version) else {
+                continue;
+            };
+            let _ = link_into(&context, peer, &target);
+            report.peer_links.push(PeerLink {
+                package: name.clone(),
+                version: version.clone(),
+                peer: peer.clone(),
+                peer_version: peer_version.clone(),
+            });
+        }
+    }
+    for local in locals.values() {
+        if local.protocol == "link" {
+            continue;
+        }
+        let context = node_modules
+            .join(".pnpm")
+            .join(format!("{}@{}", local.name, local.version))
+            .join("node_modules");
+        for (dep, dep_range) in local.package_json.production_dependencies() {
+            if is_local_range(&dep_range) {
+                continue;
+            }
+            let Some(dep_version) = resolved.get(&dep) else {
+                continue;
+            };
+            let Some(target) = link_target(&dep, dep_version) else {
+                continue;
+            };
+            let _ = link_into(&context, &dep, &target);
+        }
+        for (peer, _range) in local.package_json.peer_dependencies.clone() {
+            let peer_version = match resolved.get(&peer) {
+                Some(version) => version.clone(),
+                None => match locals.get(&peer) {
+                    Some(local_peer) => local_peer.version.clone(),
+                    None => continue,
+                },
+            };
+            let Some(target) = link_target(&peer, &peer_version) else {
+                continue;
+            };
+            let _ = link_into(&context, &peer, &target);
+            report.peer_links.push(PeerLink {
+                package: local.name.clone(),
+                version: local.version.clone(),
+                peer: peer.clone(),
+                peer_version: peer_version.clone(),
+            });
+        }
+    }
 }
 
 fn run_root_script(
@@ -293,6 +717,16 @@ fn resolve_online(
             index.extend(client.packument_index(&name)?);
         }
     };
+    let peer_names: Vec<String> = resolution
+        .peer_requests
+        .iter()
+        .map(|request| request.name.clone())
+        .collect();
+    for name in peer_names {
+        if fetched.insert(name.clone()) {
+            index.extend(client.packument_index(&name)?);
+        }
+    }
     report.skipped.extend(resolution.skipped.clone());
     report.conflicts.extend(resolution.conflicts.clone());
     report
@@ -411,11 +845,18 @@ fn build_lockfile(packages: &BTreeMap<String, String>, index: &RegistryIndex) ->
 
 fn importer_entry(
     dependencies: &[(String, String)],
+    locals: &BTreeMap<String, LocalDependency>,
     resolved: &BTreeMap<String, String>,
 ) -> ImporterEntry {
     let mut entry = ImporterEntry::default();
     for (name, specifier) in dependencies {
-        let version = resolved.get(name).cloned();
+        let version = match locals.get(name) {
+            Some(local) => Some(match local.protocol.as_str() {
+                "workspace" => format!("link:{}", local.relative),
+                other => format!("{other}:{}", local.relative),
+            }),
+            None => resolved.get(name).cloned(),
+        };
         entry.dependencies.insert(
             name.clone(),
             DependencyEntry::new(specifier.clone(), version),

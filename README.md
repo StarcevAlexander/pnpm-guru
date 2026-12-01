@@ -8,7 +8,7 @@ The engine follows pnpm's architecture as a library: embed it in your build tool
 
 ```toml
 [dependencies]
-pnpm-guru = "0.4"
+pnpm-guru = "0.5"
 ```
 
 The `registry` feature (on by default) brings the HTTP client (`ureq` with native-tls). Disable default features for a network-free build; `flate2` and `tar` stay pure Rust.
@@ -35,7 +35,15 @@ println!("skipped: {:?}", report.skipped);
 
 The installer reads the project's package.json, resolves the dependency graph against packuments, downloads and integrity-checks each tarball, unpacks it into the content-addressable store, assembles pnpm's `.pnpm/<name>@<version>/node_modules/<name>` layout with top-level aliases, links package bins into `node_modules/.bin`, runs `preinstall`/`install`/`postinstall` scripts and writes pnpm-lock.yaml v9.
 
-`workspace:` and `file:`/`link:` dependencies are reported in `report.skipped` instead of being installed.
+## Workspace, file: and link: dependencies
+
+`workspace:*` dependencies are discovered from `workspaces` patterns and linked into the pnpm layout (`.pnpm/<name>@<version>/node_modules/<name>` points at the workspace folder, the top-level alias points into `.pnpm`), including workspace-to-workspace peer links. `file:` dependencies are copied into the `.pnpm` layout, `link:` dependencies are symlinked directly into `node_modules`. In `pnpm-lock.yaml` they are recorded pnpm-style as `link:<path>` / `file:<path>`. A `workspace:` specifier mismatch (`workspace:^9` against a `1.2.3` package) is reported in `report.skipped` instead of being installed.
+
+`report.local_packages` lists every locally linked package with its protocol and source path.
+
+## Peer dependencies
+
+Peer dependencies follow pnpm 8+ semantics: when a peer is present in the resolution it is symlinked into the dependent's `.pnpm/<pkg>@<version>/node_modules/<peer>` context (see `report.peer_links`); when it is missing, the packument is fetched and the best version is auto-installed. In offline mode unknown peers are reported in `report.peer_requests` instead of being installed.
 
 ## Offline installs
 
