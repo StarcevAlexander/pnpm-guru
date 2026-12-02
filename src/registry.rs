@@ -1,23 +1,34 @@
+//! In-memory packument indexes and registry response parsing.
 use node_semver::Version;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// One published version of a package as recorded in a packument.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackageEntry {
+    /// The parsed semver version.
     pub version: Version,
+    /// Direct dependencies declared by this version.
     pub dependencies: BTreeMap<String, String>,
+    /// Optional dependencies declared by this version.
     pub optional_dependencies: BTreeMap<String, String>,
+    /// Peer dependencies declared by this version.
     pub peer_dependencies: BTreeMap<String, String>,
+    /// SSRI integrity of the tarball, when the registry provides one.
     pub integrity: Option<String>,
+    /// Registry-relative tarball URL, when the registry provides one.
     pub tarball: Option<String>,
 }
 
+/// An in-memory packument index: package name to versions to entries.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RegistryIndex {
     pub(crate) packages: BTreeMap<String, BTreeMap<String, PackageEntry>>,
 }
 
 impl RegistryIndex {
+    /// Builds an index from the flat test form `{name: {version: {...}}}`
+    /// with snake_case dependency keys.
     pub fn from_json(value: &Value) -> RegistryIndex {
         let mut packages: BTreeMap<String, BTreeMap<String, PackageEntry>> = BTreeMap::new();
         if let Some(root) = value.as_object() {
@@ -62,6 +73,7 @@ impl RegistryIndex {
         RegistryIndex { packages }
     }
 
+    /// All versions known for `name`, in registry insertion order.
     pub fn versions_of(&self, name: &str) -> Vec<&Version> {
         self.packages
             .get(name)
@@ -69,18 +81,22 @@ impl RegistryIndex {
             .unwrap_or_default()
     }
 
+    /// The entry for one exact `name@version`, when known.
     pub fn entry(&self, name: &str, version: &str) -> Option<&PackageEntry> {
         self.packages.get(name)?.get(version)
     }
 
+    /// `true` when no package is indexed at all.
     pub fn is_empty(&self) -> bool {
         self.packages.is_empty()
     }
 
+    /// Number of distinct package names in the index.
     pub fn package_count(&self) -> usize {
         self.packages.len()
     }
 
+    /// Merges `other` into `self`; entries from `other` win on collisions.
     pub fn extend(&mut self, other: RegistryIndex) {
         for (name, versions) in other.packages {
             let target = self.packages.entry(name).or_default();
@@ -90,6 +106,8 @@ impl RegistryIndex {
         }
     }
 
+    /// Builds an index from one registry packument response, reading
+    /// camelCase npm fields (`peerDependencies`, `dist.integrity`, ...).
     pub fn from_packument(value: &Value, name: &str) -> RegistryIndex {
         let mut index = RegistryIndex::default();
         let Some(versions) = value.get("versions").and_then(Value::as_object) else {

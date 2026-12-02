@@ -1,28 +1,56 @@
+//! HTTP client for npm registry packuments and tarballs.
+
 use crate::registry::RegistryIndex;
 use serde_json::Value;
 
+/// The official npm registry base URL.
 pub const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
 const ABBREVIATED_ACCEPT: &str =
     "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*";
 
+/// Errors produced by registry requests.
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
+    /// The server answered with a non-200 status.
     #[error("http status {status} for {url}")]
-    Status { status: u16, url: String },
+    Status {
+        /// The HTTP status code.
+        status: u16,
+        /// The URL that was requested.
+        url: String,
+    },
+    /// The request failed at the transport level.
     #[error("network error for {url}: {source}")]
-    Network { url: String, source: std::io::Error },
+    Network {
+        /// The URL that was requested.
+        url: String,
+        /// The underlying I/O error.
+        source: std::io::Error,
+    },
+    /// The packument body does not have the expected shape.
     #[error("invalid packument for {name}: {problem}")]
-    InvalidPackument { name: String, problem: String },
+    InvalidPackument {
+        /// The package whose packument was rejected.
+        name: String,
+        /// What is wrong with it.
+        problem: String,
+    },
+    /// The response body failed to deserialize.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
 }
 
+/// An HTTP client for the npm registry (packuments and tarballs).
+///
+/// Uses `ureq` with the platform TLS verifier and follows up to 10
+/// redirects per request.
 pub struct RegistryClient {
     base: String,
     agent: ureq::Agent,
 }
 
 impl RegistryClient {
+    /// Builds a client for the registry at `base` (trailing slashes trimmed).
     pub fn new(base: impl Into<String>) -> Self {
         let base = base.into();
         let trimmed = base.trim_end_matches('/').to_string();
@@ -40,6 +68,7 @@ impl RegistryClient {
         }
     }
 
+    /// The trimmed registry base URL.
     pub fn base(&self) -> &str {
         &self.base
     }
@@ -49,6 +78,8 @@ impl RegistryClient {
         format!("{}/{}", self.base, encoded)
     }
 
+    /// Fetches the (abbreviated where supported) packument JSON for `name`.
+    /// Scoped names are percent-encoded automatically.
     pub fn packument(&self, name: &str) -> Result<Value, RegistryError> {
         let url = self.package_url(name);
         let response = self
@@ -71,6 +102,8 @@ impl RegistryClient {
         Ok(serde_json::from_slice(&body)?)
     }
 
+    /// Fetches the packument for `name` and converts it into a
+    /// [`RegistryIndex`] entry set.
     pub fn packument_index(&self, name: &str) -> Result<RegistryIndex, RegistryError> {
         let packument = self.packument(name)?;
         if !packument.is_object() {
@@ -82,6 +115,8 @@ impl RegistryClient {
         Ok(RegistryIndex::from_packument(&packument, name))
     }
 
+    /// Downloads a tarball body from `url` (absolute, usually taken from a
+    /// packument `dist.tarball`).
     pub fn tarball(&self, url: &str) -> Result<Vec<u8>, RegistryError> {
         let response = self
             .agent

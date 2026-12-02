@@ -1,21 +1,32 @@
+//! Lifecycle script execution for installed dependencies.
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+/// Errors produced while running a lifecycle script.
 #[derive(Debug, thiserror::Error)]
 pub enum ScriptError {
+    /// The script ran but exited non-zero.
     #[error("script {script:?} of {package} failed with {status}")]
     Failed {
+        /// The package whose script failed.
         package: String,
+        /// The script name that failed.
         script: String,
+        /// Human-readable exit status.
         status: String,
     },
+    /// The shell could not be spawned.
     #[error("failed to spawn shell: {0}")]
     Spawn(#[from] std::io::Error),
 }
 
+/// The lifecycle scripts the engine runs for each installed dependency.
 pub const DEPENDENCY_LIFECYCLE_SCRIPTS: &[&str] = &["preinstall", "install", "postinstall"];
 
+/// Builds the platform shell invocation for `script` (`cmd /C` on Windows,
+/// `sh -c` elsewhere) with `cwd` as the working directory.
 pub fn shell_command(script: &str, cwd: &Path) -> Command {
     #[cfg(unix)]
     {
@@ -31,6 +42,9 @@ pub fn shell_command(script: &str, cwd: &Path) -> Command {
     }
 }
 
+/// Runs one lifecycle script through the platform shell with `env` applied
+/// on top of the inherited environment. Fails with [`ScriptError`] on a
+/// non-zero exit.
 pub fn run_script(
     package_name: &str,
     script: &str,
@@ -53,6 +67,7 @@ pub fn run_script(
     })
 }
 
+/// The dependency lifecycle scripts present in `scripts`, in execution order.
 pub fn lifecycle_scripts(scripts: &HashMap<String, String>) -> Vec<(String, String)> {
     DEPENDENCY_LIFECYCLE_SCRIPTS
         .iter()
@@ -64,6 +79,8 @@ pub fn lifecycle_scripts(scripts: &HashMap<String, String>) -> Vec<(String, Stri
         .collect()
 }
 
+/// The npm-compatible environment for lifecycle scripts: `npm_package_*`
+/// identity variables, `npm_config_local_prefix` and `INIT_CWD`.
 pub fn package_env(
     package_name: &str,
     version: &str,

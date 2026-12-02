@@ -1,13 +1,19 @@
+//! Package `bin` linking into `node_modules/.bin`.
+
 use crate::package::PackageJson;
 use std::fs;
 use std::path::Path;
 
+/// Errors produced while linking package bins.
 #[derive(Debug, thiserror::Error)]
 pub enum BinError {
+    /// Underlying filesystem failure.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
 
+/// Normalizes the `bin` field into sorted `(command, path)` pairs, naming a
+/// single-path bin after the package.
 pub fn bin_entries(package_json: &PackageJson) -> Vec<(String, String)> {
     match &package_json.bin {
         Some(field) => {
@@ -52,6 +58,10 @@ fn sh_shim(target_relative: &str) -> String {
     )
 }
 
+/// Links the package bins into `node_modules/.bin` and returns the linked
+/// command names. Unix uses symlinks to `../<alias>/<path>` with the
+/// executable bit set; Windows writes `.cmd`, `.ps1` and sh shims. Bin
+/// entries whose file is missing from `real_dir` are skipped.
 pub fn link_bins(
     node_modules: &Path,
     package_json: &PackageJson,

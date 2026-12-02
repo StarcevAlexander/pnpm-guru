@@ -1,3 +1,5 @@
+//! Registry tarball verification and unpacking into the content store.
+
 use crate::manifest::PackageManifest;
 use crate::package::PackageJson;
 use crate::store::{ContentStore, StoreError};
@@ -6,18 +8,33 @@ use sha2::Digest as _;
 use std::io::Read as _;
 use tar::Archive;
 
+/// Errors produced while verifying or unpacking a tarball.
 #[derive(Debug, thiserror::Error)]
 pub enum TarballError {
+    /// The blob hashes do not match.
     #[error("integrity mismatch: expected {expected}, got {actual}")]
-    IntegrityMismatch { expected: String, actual: String },
+    IntegrityMismatch {
+        /// The integrity the registry declared.
+        expected: String,
+        /// The integrity the data actually has.
+        actual: String,
+    },
+    /// The SSRI string uses an unsupported or malformed algorithm.
     #[error("unsupported integrity algorithm in {raw:?}")]
-    UnsupportedIntegrity { raw: String },
+    UnsupportedIntegrity {
+        /// The rejected integrity string or algorithm.
+        raw: String,
+    },
+    /// The tarball contains no `package.json`.
     #[error("tarball has no package.json")]
     NoPackageJson,
+    /// The gzip/tar data is malformed.
     #[error("invalid gzip/tar data: {0}")]
     Archive(String),
+    /// A store operation failed while unpacking.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The inner `package.json` failed to deserialize.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -66,10 +83,13 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+/// Computes the SSRI string `sha512-<base64 digest>` of `data`.
 pub fn ssri_sha512(data: &[u8]) -> String {
     format!("sha512-{}", base64_encode(&sha2::Sha512::digest(data)))
 }
 
+/// Verifies `data` against an SSRI integrity string (`sha512-...` or
+/// `sha256-...`), ignoring whitespace in the digest.
 pub fn verify_integrity(data: &[u8], integrity: &str) -> Result<(), TarballError> {
     let Some((algorithm, digest)) = integrity.split_once('-') else {
         return Err(TarballError::UnsupportedIntegrity {
@@ -100,13 +120,22 @@ pub fn verify_integrity(data: &[u8], integrity: &str) -> Result<(), TarballError
     Ok(())
 }
 
+/// The outcome of unpacking one tarball into the store.
 #[derive(Debug, Clone)]
 pub struct UnpackedTarball {
+    /// The per-file inventory built from the archive contents.
     pub manifest: PackageManifest,
+    /// The parsed inner `package.json`.
     pub package_json: PackageJson,
+    /// How many files were stored.
     pub files: usize,
 }
 
+/// Verifies (when `integrity` is given) and unpacks a gzipped npm tarball
+/// into `store`. Entries under `package/` are stored relative to the package
+/// root; symlinks and the pax global header are skipped. Identity falls back
+/// to `fallback_name`/`fallback_version` when the inner `package.json`
+/// omits them.
 pub fn unpack_tarball(
     store: &ContentStore,
     gz: &[u8],

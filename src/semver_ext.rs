@@ -1,22 +1,31 @@
+//! npm version and range helpers on top of `node-semver`.
 use node_semver::{Range, Version};
 use thiserror::Error;
 
+/// Errors produced when parsing npm versions and ranges.
 #[derive(Debug, Error)]
 pub enum SemverError {
+    /// The version string is not a valid node-semver version.
     #[error("invalid version {raw:?}: {source}")]
     InvalidVersion {
+        /// The rejected version string.
         raw: String,
+        /// The underlying parser error.
         #[source]
         source: node_semver::SemverError,
     },
+    /// The range string is not a valid npm range.
     #[error("invalid range {raw:?}: {source}")]
     InvalidRange {
+        /// The rejected range string.
         raw: String,
+        /// The underlying parser error.
         #[source]
         source: node_semver::SemverError,
     },
 }
 
+/// Parses an npm version string such as `1.4.2` or `3.0.0-beta.1`.
 pub fn parse_version(raw: &str) -> Result<Version, SemverError> {
     Version::parse(raw).map_err(|source| SemverError::InvalidVersion {
         raw: raw.to_string(),
@@ -24,6 +33,7 @@ pub fn parse_version(raw: &str) -> Result<Version, SemverError> {
     })
 }
 
+/// Parses an npm range string such as `^1.2.3`, `~2.0.0` or `>=1 <2 || 3.x`.
 pub fn parse_range(raw: &str) -> Result<Range, SemverError> {
     Range::parse(raw).map_err(|source| SemverError::InvalidRange {
         raw: raw.to_string(),
@@ -48,6 +58,11 @@ fn or_part_matches(version: &Version, part: &str) -> bool {
         .all(|comparator| comparator_matches(version, comparator))
 }
 
+/// Checks `version` against an npm range with full `||` alternatives,
+/// whitespace-separated comparators and hyphen ranges (`1.0.0 - 2.5.0`).
+///
+/// The upstream `node-semver` crate does not understand `||` and hyphen
+/// ranges, so this function splits them itself and delegates each part.
 pub fn satisfies(version: &Version, range: &str) -> bool {
     range
         .split(" || ")

@@ -1,3 +1,6 @@
+//! The one-shot installer: reads `package.json`, resolves, downloads,
+//! assembles the pnpm layout and writes the lockfile.
+
 use crate::bins::link_bins;
 #[cfg(feature = "registry")]
 use crate::client::{DEFAULT_REGISTRY, RegistryClient};
@@ -22,11 +25,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Knobs for [`install`].
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
+    /// Registry base URL (only used when the `registry` feature is on).
     pub registry: String,
+    /// Skip `devDependencies` when `true`.
     pub production: bool,
+    /// Skip lifecycle scripts (root and per-package) when `true`.
     pub ignore_scripts: bool,
+    /// Reassemble from the store and lockfile without touching the network.
     pub offline: bool,
 }
 
@@ -44,71 +52,118 @@ impl Default for InstallOptions {
     }
 }
 
+/// One package that landed in `node_modules` during the install.
 #[derive(Debug, Clone)]
 pub struct InstalledPackage {
+    /// Package name.
     pub name: String,
+    /// Installed version.
     pub version: String,
+    /// Files written from store blobs (0 for locally linked packages).
     pub files: usize,
+    /// Bin commands linked into `node_modules/.bin`.
     pub bins: Vec<String>,
+    /// Lifecycle scripts that actually ran.
     pub scripts_run: Vec<String>,
 }
 
+/// A peer dependency symlink created inside a package's `.pnpm` context.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerLink {
+    /// The package whose context received the link.
     pub package: String,
+    /// That package's version.
     pub version: String,
+    /// The peer package name.
     pub peer: String,
+    /// The peer version that was linked.
     pub peer_version: String,
 }
 
+/// A locally linked package (`workspace:`, `file:` or `link:`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalPackage {
+    /// Package name from its own manifest.
     pub name: String,
+    /// Package version.
     pub version: String,
+    /// Which protocol linked it: `workspace`, `file` or `link`.
     pub protocol: String,
+    /// The source directory relative to the project root.
     pub source: String,
 }
 
+/// Everything the install decided, linked and wrote.
 #[derive(Debug, Default)]
 pub struct InstallReport {
+    /// Packages that landed in `node_modules` (registry and local).
     pub installed: Vec<InstalledPackage>,
+    /// Dependencies that could not be resolved.
     pub skipped: Vec<Skipped>,
+    /// First-wins version conflicts encountered.
     pub conflicts: Vec<Conflict>,
+    /// Peer requests that could not be satisfied.
     pub peer_requests: Vec<PeerRequest>,
+    /// Peer symlinks created inside `.pnpm` contexts.
     pub peer_links: Vec<PeerLink>,
+    /// Locally linked packages with their protocol and source.
     pub local_packages: Vec<LocalPackage>,
+    /// Whether `pnpm-lock.yaml` was written.
     pub lockfile_written: bool,
 }
 
+/// Errors an install can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
+    /// Filesystem failure.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// A `package.json` failed to deserialize.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    /// Lockfile read/write failure.
     #[error("lockfile error: {0}")]
     Lockfile(#[from] crate::lockfile::LockfileError),
+    /// Tarball verification or unpacking failure.
     #[error("tarball error: {0}")]
     Tarball(#[from] TarballError),
+    /// Store-to-layout assembly failure.
     #[error("assemble error: {0}")]
     Assemble(#[from] AssembleError),
+    /// Bin linking failure.
     #[error("bin error: {0}")]
     Bin(#[from] crate::bins::BinError),
+    /// Registry request failure (`registry` feature only).
     #[cfg(feature = "registry")]
     #[error("registry error: {0}")]
     Registry(#[from] crate::client::RegistryError),
+    /// The `registry` feature is off and a network install was requested.
     #[error(
         "network installs require the `registry` feature; use offline mode or enable the feature"
     )]
     RegistryDisabled,
+    /// A lifecycle script failed.
     #[error("script error: {0}")]
     Script(#[from] crate::lifecycle::ScriptError),
+    /// Offline mode without an existing `pnpm-lock.yaml`.
     #[error("offline install needs a pnpm-lock.yaml")]
     OfflineNeedsLockfile,
+    /// Offline mode lacks the stored manifest of a previously installed package.
     #[error("no stored manifest for {name}@{version}; run an online install first")]
-    MissingManifest { name: String, version: String },
+    MissingManifest {
+        /// The package name.
+        name: String,
+        /// The package version.
+        version: String,
+    },
+    /// The packument has no tarball URL for the chosen version.
     #[error("packument for {name} has no tarball for {version}")]
-    MissingTarball { name: String, version: String },
+    MissingTarball {
+        /// The package name.
+        name: String,
+        /// The package version.
+        version: String,
+    },
 }
 
 struct LocalDependency {
@@ -120,6 +175,11 @@ struct LocalDependency {
     package_json: PackageJson,
 }
 
+/// Installs the dependencies of the project at `project`: resolves the
+/// graph, fetches and verifies tarballs, assembles the pnpm `node_modules`
+/// layout (with local `workspace:`/`file:`/`link:` links, peer links and
+/// `.pnpm/node_modules` hoisting), runs lifecycle scripts and writes
+/// `pnpm-lock.yaml` v9.
 pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport, InstallError> {
     let raw = fs::read_to_string(project.join("package.json"))?;
     let root = PackageJson::parse(&raw)?;

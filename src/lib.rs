@@ -1,3 +1,6 @@
+#![deny(missing_docs)]
+#![doc = include_str!("../README.md")]
+
 pub mod bins;
 #[cfg(feature = "registry")]
 pub mod client;

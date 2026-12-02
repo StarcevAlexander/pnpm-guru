@@ -8,14 +8,14 @@ The engine follows pnpm's architecture as a library: embed it in your build tool
 
 ```toml
 [dependencies]
-pnpm-guru = "0.6"
+pnpm-guru = "0.7"
 ```
 
 The `registry` feature (on by default) brings the HTTP client (`ureq` with native-tls). Disable default features for a network-free build; `flate2` and `tar` stay pure Rust.
 
 ## One-shot install
 
-```rust
+```rust,ignore
 use pnpm_guru::{InstallOptions, install};
 
 let options = InstallOptions {
@@ -55,7 +55,7 @@ Peer dependencies follow pnpm 8+ semantics: when a peer is present in the resolu
 
 After one online install the store, stored manifests and the lockfile are complete, and the same project installs again with no network:
 
-```rust
+```rust,ignore
 let options = pnpm_guru::InstallOptions {
     offline: true,
     ..Default::default()
@@ -67,7 +67,7 @@ Offline mode reassembles node_modules from the store and the versions recorded i
 
 ## Registry client
 
-```rust
+```rust,ignore
 use pnpm_guru::{DEFAULT_REGISTRY, RegistryClient};
 
 let client = RegistryClient::new(DEFAULT_REGISTRY);
@@ -81,7 +81,7 @@ let tarball = client.tarball(entry.tarball.as_deref().unwrap())?;
 
 ## Tarballs and integrity
 
-```rust
+```rust,ignore
 use pnpm_guru::{ContentStore, ssri_sha512, unpack_tarball};
 
 let store = ContentStore::new(".pnpm-guru-store");
@@ -93,7 +93,7 @@ Tarballs are verified against their SSRI integrity (`sha512-`, `sha256-`), unpac
 
 ## Lifecycle scripts
 
-```rust
+```rust,ignore
 use pnpm_guru::{lifecycle_scripts, package_env, run_script};
 
 for (script, line) in lifecycle_scripts(&package.scripts) {
@@ -133,7 +133,7 @@ Like pnpm's flat plan: each package name resolves once to the highest version sa
 
 A minimal `pnpm-guru` binary ships with the crate:
 
-```
+```text
 pnpm-guru install [--production] [--offline] [--ignore-scripts] [--registry <url>] [--dir <path>]
 ```
 

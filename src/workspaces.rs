@@ -1,14 +1,23 @@
+//! Workspace discovery: `pnpm-workspace.yaml` and npm workspaces.
 use crate::package::PackageJson;
 use std::path::{Path, PathBuf};
 
+/// One package found among the workspace patterns.
 #[derive(Clone, Debug)]
 pub struct WorkspacePackage {
+    /// The package name from its manifest.
     pub name: String,
+    /// The package version (defaults to `0.0.0`).
     pub version: String,
+    /// Absolute path of the package directory.
     pub dir: PathBuf,
+    /// The parsed `package.json` of the package.
     pub package_json: PackageJson,
 }
 
+/// Workspace patterns for a project directory: `pnpm-workspace.yaml` is the
+/// primary source (pnpm's primary format), npm `workspaces` in `package.json`
+/// is the fallback. Returns an empty list when neither declares workspaces.
 pub fn patterns_for_project(project_dir: &Path) -> Vec<String> {
     if let Ok(raw) = std::fs::read_to_string(project_dir.join("pnpm-workspace.yaml"))
         && let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&raw)
@@ -32,6 +41,8 @@ pub fn patterns_for_project(project_dir: &Path) -> Vec<String> {
     }
 }
 
+/// Expands glob-ish `patterns` (exact names, `prefix*`, `*suffix`, `*`) under
+/// `root_dir` into workspace packages with a parseable `package.json`.
 pub fn discover(root_dir: &Path, patterns: &[String]) -> Vec<WorkspacePackage> {
     let mut out = Vec::new();
     for pattern in patterns {
