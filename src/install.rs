@@ -840,7 +840,7 @@ fn topological_install_order(resolution: &Resolution) -> Vec<(String, String)> {
         .enumerate()
         .map(|(position, (name, version))| (format!("{name}@{version}"), position))
         .collect();
-    let mut dependencies_of: Vec<Vec<usize>> = vec![Vec::new(); instances.len()];
+    let mut dependents_of: Vec<Vec<usize>> = vec![Vec::new(); instances.len()];
     let mut indegree = vec![0usize; instances.len()];
     for (position, (name, version)) in instances.iter().enumerate() {
         let key = format!("{name}@{version}");
@@ -851,8 +851,8 @@ fn topological_install_order(resolution: &Resolution) -> Vec<(String, String)> {
             if let Some(&dep_position) = position_of.get(&format!("{dep_name}@{dep_version}"))
                 && dep_position != position
             {
-                dependencies_of[position].push(dep_position);
-                indegree[dep_position] += 1;
+                dependents_of[dep_position].push(position);
+                indegree[position] += 1;
             }
         }
     }
@@ -865,7 +865,7 @@ fn topological_install_order(resolution: &Resolution) -> Vec<(String, String)> {
         ready.remove(&position);
         emitted[position] = true;
         order.push(position);
-        let dependents = dependencies_of[position].clone();
+        let dependents = dependents_of[position].clone();
         for dependent in dependents {
             indegree[dependent] -= 1;
             if indegree[dependent] == 0 {
@@ -1280,6 +1280,43 @@ mod tests {
             Some(("@scope/pkg", "1.2.3"))
         );
         assert_eq!(split_instance_key("no-version-here"), None);
+    }
+
+    #[test]
+    fn topological_order_installs_dependencies_first() {
+        let mut resolution = Resolution::default();
+        resolution
+            .packages
+            .insert((String::from("app"), String::from("1.0.0")));
+        resolution
+            .packages
+            .insert((String::from("lib"), String::from("2.0.0")));
+        resolution
+            .packages
+            .insert((String::from("lib-dep"), String::from("1.1.0")));
+        resolution.edges.insert(
+            String::from("app@1.0.0"),
+            BTreeMap::from([(String::from("lib"), String::from("2.0.0"))]),
+        );
+        resolution.edges.insert(
+            String::from("lib@2.0.0"),
+            BTreeMap::from([(String::from("lib-dep"), String::from("1.1.0"))]),
+        );
+        let order = topological_install_order(&resolution);
+        let position_of = |name: &str| {
+            order
+                .iter()
+                .position(|(n, _)| n == name)
+                .expect("instance present in order")
+        };
+        assert!(
+            position_of("lib-dep") < position_of("lib"),
+            "lib-dep installs before lib"
+        );
+        assert!(
+            position_of("lib") < position_of("app"),
+            "lib installs before app"
+        );
     }
 
     #[cfg(feature = "registry")]
