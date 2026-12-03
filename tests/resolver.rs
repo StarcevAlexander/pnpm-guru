@@ -211,6 +211,31 @@ fn conflicting_ranges_keep_parallel_versions() {
 }
 
 #[test]
+fn peer_suffixed_instance_keys_list_peers_sorted_by_name() {
+    let registry = json!({
+        "pkg": {
+            "1.0.0": {"peer_dependencies": {"react": "^18.0.0", "left-pad": "*"}}
+        },
+        "react": {"18.2.0": {}},
+        "left-pad": {"1.0.0": {}}
+    });
+    let index = RegistryIndex::from_json(&registry);
+    let resolution = resolve_roots(&[("pkg", "1.0.0")], &index);
+    assert_eq!(
+        resolution.instance_keys["pkg@1.0.0"],
+        "pkg@1.0.0(left-pad@1.0.0)(react@18.2.0)"
+    );
+}
+
+#[test]
+fn plain_instances_have_plain_instance_keys() {
+    let index = fixture_registry();
+    let resolution = resolve_roots(&[("express", "^4.16.0")], &index);
+    assert_eq!(resolution.instance_keys["express@4.18.2"], "express@4.18.2");
+    assert_eq!(resolution.instance_keys["accepts@1.3.8"], "accepts@1.3.8");
+}
+
+#[test]
 fn identical_ranges_share_one_version() {
     let registry = json!({
         "app-core": {"1.0.0": {"dependencies": {"shared": "^1.0.0"}}},

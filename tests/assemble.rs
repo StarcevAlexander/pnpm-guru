@@ -54,7 +54,7 @@ fn assemble_links_files_into_real_dir() {
     }
 
     let target_root = base.join("project").join("node_modules");
-    let assembled = assemble(&store, &manifest, &target_root).unwrap();
+    let assembled = assemble(&store, &manifest, &target_root, "express@4.18.2").unwrap();
 
     assert!(assembled.real_dir.join("index.js").is_file());
     assert!(assembled.real_dir.join("package.json").is_file());

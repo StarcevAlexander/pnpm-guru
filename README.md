@@ -96,38 +96,44 @@ Tarballs are verified against their SSRI integrity (`sha512-`, `sha256-`), unpac
 ```rust,ignore
 use pnpm_guru::{lifecycle_scripts, package_env, run_script};
 
+let bins = vec![node_modules.join(".bin")];
 for (script, line) in lifecycle_scripts(&package.scripts) {
-    run_script(&name, &script, &line, &pkg_dir, &package_env(&name, &version, &pkg_dir, &node_modules))?;
+    run_script(&name, &script, &line, &pkg_dir, &package_env(&name, &version, &pkg_dir, &node_modules, &bins))?;
 }
 ```
 
-Scripts run through `sh -c` (unix) or `cmd /C` (windows) with the package directory as cwd and `npm_package_name`, `npm_package_version`, `npm_package_json` and `INIT_CWD` in the environment.
+Scripts run through `sh -c` (unix) or `cmd /C` (windows) with the package directory as cwd, `npm_package_name`, `npm_package_version`, `npm_package_json` and `INIT_CWD` in the environment, and a `PATH` that starts with the supplied bin directories (the project `node_modules/.bin` plus the package's own `.pnpm` context `.bin`).
 
 ## Bin linking
 
-Packages exposing `bin` entries get them linked into `node_modules/.bin` — symlinks on unix, `cmd`/`ps1`/`sh` shims on windows, all resolving through the package's top-level alias.
+Packages exposing `bin` entries get them linked into `node_modules/.bin` (root deps) and into each `.pnpm` context's `.bin` (dependencies of that context) — symlinks on unix, `cmd`/`ps1`/`sh` shims on windows, all resolving through the package's top-level alias.
 
 ## Semver ranges
 
-`parse_range` / `satisfies` speak npm dialect: `^1.2.3`, `~2.1.0`, `1.x`, `>=2.0.0 <3.0.0`, `2.3.0 - 2.9.9`, `^2.0.0 || ^3.0.0`.
+`parse_range` / `satisfies` / `satisfies_strict` speak npm dialect: `^1.2.3`, `~2.1.0`, `1.x`, `>=2.0.0 <3.0.0`, `2.3.0 - 2.9.9`, `^2.0.0 || ^3.0.0`, operators separated from versions by spaces. `satisfies_strict` applies npm's prerelease rule: a prerelease version matches only when the clause that reaches it carries a prerelease comparator with the same `major.minor.patch` tuple.
 
 ## Resolution model
 
-Like pnpm's flat plan: each package name resolves once to the highest version satisfying the FIRST range that requested it; later ranges wanting a different version are recorded as `conflicts`. Unresolvable requests are reported in `skipped` with reasons (unknown package, no matching version, invalid range, `workspace:`/`file:`/`link:` protocols) instead of failing the whole run.
+pnpm's isolated plan: one version per `(package, range)` request — distinct ranges of one package keep distinct versions in parallel, identical ranges share the highest satisfying version. Peers are auto-installed by their own range (optional peers from `peerDependenciesMeta` are recorded but never installed), and every context's chosen versions live in `Resolution.edges`. Package instances expose peer-suffixed context keys in `Resolution.instance_keys` (`express@4.18.2(accepts@1.3.8)`), used for snapshot keys and `.pnpm` directory names. Unresolvable requests are reported in `skipped` with reasons (unknown package, no matching version, invalid range, `workspace:`/`file:`/`link:` protocols) instead of failing the whole run.
 
 ## Workspaces
 
-`workspace:` protocol dependencies resolve against packages discovered from the root `workspaces` globs and are reported in `resolution.workspace_links` — symlinks, not registry installs.
+Every workspace package resolves as its own importer: its dependencies and devDependencies join the graph with the importer's project path as the context, and the lockfile records per-project sections. `workspace:` protocol dependencies resolve against packages discovered from the root globs and are reported in `resolution.workspace_links` — symlinks, not registry installs.
+
+## Scoped registries
+
+`.npmrc` files (user and project, project wins) configure the default `registry=` and per-scope `@scope:registry=` overrides; scoped packages fetch their packuments from their scope's registry.
 
 ## Lockfile
 
-`parse_lockfile` / `write_lockfile` read and write pnpm-lock.yaml v9 — importers, packages (integrity) and snapshots, all `BTreeMap`-ordered for stable diffs. The installer writes importers, per-package integrity records and dependency snapshots.
+`parse_lockfile` / `write_lockfile` read and write pnpm-lock.yaml v9 — importers (dependencies/devDependencies/optionalDependencies per project), packages (integrity) and peer-suffixed snapshots, plus the `settings` block, all `BTreeMap`-ordered for stable diffs.
 
 ## Roadmap
 
 - ~~0.2: content-addressable store + node_modules assembly~~ (done)
 - ~~0.3: pnpm-lock.yaml read/write, workspaces protocol resolution~~ (done)
 - ~~0.4: registry client, tarball installs, lifecycle scripts, bin linking, CLI~~ (done)
+- ~~0.8: parallel version resolution, npm prerelease rules, workspace importers, peer-suffixed contexts~~ (done)
 
 ## CLI
 

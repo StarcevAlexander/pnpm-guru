@@ -340,7 +340,7 @@ fn peer_dependency_is_linked_and_reported() {
     let peer_in_pnpm = project
         .join("node_modules")
         .join(".pnpm")
-        .join("alpha@1.0.0")
+        .join("alpha@1.0.0(beta@2.1.0)")
         .join("node_modules")
         .join("beta")
         .join("index.js");
@@ -410,7 +410,7 @@ fn missing_peer_is_auto_installed_like_pnpm_eight() {
     let peer_in_pnpm = project
         .join("node_modules")
         .join(".pnpm")
-        .join("alpha@1.0.0")
+        .join("alpha@1.0.0(beta@2.1.0)")
         .join("node_modules")
         .join("beta")
         .join("index.js");

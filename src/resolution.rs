@@ -72,6 +72,10 @@ pub struct Resolution {
     pub peer_requests: Vec<PeerRequest>,
     /// Package names the resolver auto-installed to satisfy peer ranges.
     pub auto_installed: BTreeSet<String>,
+    /// Peer-suffixed context keys: plain `name@version` to the key with the
+    /// `(peer@version)` segments appended, as pnpm writes them in snapshot
+    /// keys and `.pnpm` directory names.
+    pub instance_keys: BTreeMap<String, String>,
     /// `workspace:` dependencies bound to workspace packages.
     pub workspace_links: Vec<WorkspaceLink>,
 }
@@ -209,7 +213,37 @@ pub fn resolve_graph(
         }
     }
 
+    resolution.instance_keys = instance_keys(&resolution, index);
     resolution
+}
+
+/// Builds the peer-suffixed context key of every resolved instance: each
+/// peer the instance actually resolved links with joins as a
+/// `(peer@version)` segment, peers sorted by name.
+fn instance_keys(resolution: &Resolution, index: &RegistryIndex) -> BTreeMap<String, String> {
+    let mut keys = BTreeMap::new();
+    for (name, version) in &resolution.packages {
+        let plain = format!("{name}@{version}");
+        let mut suffix = String::new();
+        if let Some(edges) = resolution.edges.get(&plain)
+            && let Some(entry) = index.entry(name, version)
+        {
+            for peer in entry.peer_dependencies.keys() {
+                if let Some(peer_version) = edges.get(peer) {
+                    suffix.push_str(&format!("({peer}@{peer_version})"));
+                }
+            }
+        }
+        keys.insert(
+            plain,
+            if suffix.is_empty() {
+                format!("{name}@{version}")
+            } else {
+                format!("{name}@{version}{suffix}")
+            },
+        );
+    }
+    keys
 }
 
 /// Picks the highest version of `name` satisfying `range`, memoized per

@@ -9,6 +9,7 @@ pub mod lifecycle;
 pub mod lockfile;
 pub mod manifest;
 pub mod node_modules;
+pub mod npmrc;
 pub mod package;
 pub mod registry;
 pub mod resolution;
@@ -17,7 +18,7 @@ pub mod store;
 pub mod tarball;
 pub mod workspaces;
 
-pub use bins::{BinError, bin_entries, link_bins};
+pub use bins::{BinError, bin_entries, link_bins, link_context_bins};
 #[cfg(feature = "registry")]
 pub use client::{DEFAULT_REGISTRY, RegistryClient, RegistryError};
 pub use install::{
@@ -33,6 +34,7 @@ pub use lockfile::{
 };
 pub use manifest::{ManifestFile, PackageManifest};
 pub use node_modules::{AssembleError, AssembledPackage, assemble, create_alias, link_into};
+pub use npmrc::{Npmrc, load_for, parse as parse_npmrc};
 pub use package::PackageJson;
 pub use registry::{PackageEntry, RegistryIndex};
 pub use resolution::{

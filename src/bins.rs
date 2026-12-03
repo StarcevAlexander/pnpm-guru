@@ -70,13 +70,33 @@ pub fn link_bins(
     let Some(alias) = package_json.name.as_deref() else {
         return Ok(Vec::new());
     };
+    link_bin_entries(&node_modules.join(".bin"), alias, package_json, real_dir)
+}
+
+/// Links the bins of a dependency into the `.pnpm` context of its
+/// dependent: `context/.bin/<command>` pointing at the dependency alias
+/// inside that same context directory.
+pub fn link_context_bins(
+    context: &Path,
+    dep_alias: &str,
+    dep_json: &PackageJson,
+    dep_real_dir: &Path,
+) -> Result<Vec<String>, BinError> {
+    link_bin_entries(&context.join(".bin"), dep_alias, dep_json, dep_real_dir)
+}
+
+fn link_bin_entries(
+    bin_dir: &Path,
+    alias: &str,
+    package_json: &PackageJson,
+    real_dir: &Path,
+) -> Result<Vec<String>, BinError> {
     let mut linked = Vec::new();
     let entries = bin_entries(package_json);
     if entries.is_empty() {
         return Ok(linked);
     }
-    let bin_dir = node_modules.join(".bin");
-    fs::create_dir_all(&bin_dir)?;
+    fs::create_dir_all(bin_dir)?;
     for (bin_name, bin_path) in &entries {
         let target = real_dir.join(bin_path);
         if !target.is_file() {

@@ -53,7 +53,19 @@ pub fn run_script(
     env: &HashMap<String, String>,
 ) -> Result<(), ScriptError> {
     let mut command = shell_command(command_line, cwd);
+    let path_value = env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| value.clone());
+    if let Some(value) = &path_value {
+        command.env_remove("PATH");
+        command.env_remove("Path");
+        command.env("PATH", value);
+    }
     for (key, value) in env {
+        if key.eq_ignore_ascii_case("PATH") {
+            continue;
+        }
         command.env(key, value);
     }
     let status = command.status()?;
@@ -86,6 +98,7 @@ pub fn package_env(
     version: &str,
     package_dir: &Path,
     node_modules: &Path,
+    path_prepend: &[std::path::PathBuf],
 ) -> HashMap<String, String> {
     let mut env = HashMap::new();
     env.insert(String::from("npm_package_name"), package_name.to_string());
@@ -108,6 +121,20 @@ pub fn package_env(
             |p| p.to_string_lossy().to_string(),
         ),
     );
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let mut path_value = path_prepend
+        .iter()
+        .map(|dir| dir.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(&separator.to_string());
+    let inherited = std::env::var_os("PATH")
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if !inherited.is_empty() {
+        path_value.push(separator);
+        path_value.push_str(&inherited);
+    }
+    env.insert(String::from("PATH"), path_value);
     env
 }
 
@@ -176,10 +203,21 @@ mod tests {
         let dir = temp_dir("env");
         let node_modules = dir.join("node_modules");
         std::fs::create_dir_all(&node_modules).unwrap();
-        let env = package_env("left-pad", "1.3.0", &dir, &node_modules);
+        let env = package_env(
+            "left-pad",
+            "1.3.0",
+            &dir,
+            &node_modules,
+            &[node_modules.join(".bin")],
+        );
         assert_eq!(env["npm_package_name"], "left-pad");
         assert_eq!(env["npm_package_version"], "1.3.0");
         assert!(env["npm_package_json"].contains("package.json"));
+        let expected_prefix = node_modules.join(".bin").to_string_lossy().to_string();
+        assert!(
+            env["PATH"].starts_with(&expected_prefix),
+            "PATH must start with the prepended bin dir"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
