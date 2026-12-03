@@ -132,10 +132,14 @@ impl RegistryClient {
         }
         response
             .into_body()
+            .into_with_config()
+            .limit(TARBALL_BODY_LIMIT)
             .read_to_vec()
             .map_err(|error| convert_ureq_error(url, error))
     }
 }
+
+const TARBALL_BODY_LIMIT: u64 = 1024 * 1024 * 1024;
 
 fn convert_ureq_error(url: &str, error: ureq::Error) -> RegistryError {
     match error {
