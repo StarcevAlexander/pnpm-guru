@@ -61,6 +61,8 @@ impl RegistryClient {
         let config = ureq::config::Config::builder()
             .tls_config(tls)
             .max_redirects(10)
+            .timeout_global(Some(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS)))
+            .timeout_connect(Some(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS)))
             .build();
         Self {
             base: trimmed,
@@ -82,23 +84,7 @@ impl RegistryClient {
     /// Scoped names are percent-encoded automatically.
     pub fn packument(&self, name: &str) -> Result<Value, RegistryError> {
         let url = self.package_url(name);
-        let response = self
-            .agent
-            .get(&url)
-            .header("Accept", ABBREVIATED_ACCEPT)
-            .call()
-            .map_err(|error| convert_ureq_error(&url, error))?;
-        let status = response.status();
-        if status != 200 {
-            return Err(RegistryError::Status {
-                status: status.as_u16(),
-                url,
-            });
-        }
-        let body = response
-            .into_body()
-            .read_to_vec()
-            .map_err(|error| convert_ureq_error(&url, error))?;
+        let body = self.fetch_bytes(&url, Some(ABBREVIATED_ACCEPT), PACKUMENT_BODY_LIMIT)?;
         Ok(serde_json::from_slice(&body)?)
     }
 
@@ -118,9 +104,50 @@ impl RegistryClient {
     /// Downloads a tarball body from `url` (absolute, usually taken from a
     /// packument `dist.tarball`).
     pub fn tarball(&self, url: &str) -> Result<Vec<u8>, RegistryError> {
-        let response = self
-            .agent
-            .get(url)
+        self.fetch_bytes(url, None, TARBALL_BODY_LIMIT)
+    }
+
+    /// Performs one GET with the given `Accept` and body limit, retrying
+    /// transient transport failures and retryable statuses (429, 5xx) with a
+    /// short backoff before surfacing the last error.
+    fn fetch_bytes(
+        &self,
+        url: &str,
+        accept: Option<&str>,
+        body_limit: u64,
+    ) -> Result<Vec<u8>, RegistryError> {
+        let mut attempt = 0usize;
+        loop {
+            let result = self.fetch_once(url, accept, body_limit);
+            match result {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) => {
+                    let retryable = match &error {
+                        RegistryError::Network { .. } => true,
+                        RegistryError::Status { status, .. } => *status == 429 || *status >= 500,
+                        _ => false,
+                    };
+                    if !retryable || attempt >= RETRY_DELAYS.len() {
+                        return Err(error);
+                    }
+                    std::thread::sleep(RETRY_DELAYS[attempt]);
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    fn fetch_once(
+        &self,
+        url: &str,
+        accept: Option<&str>,
+        body_limit: u64,
+    ) -> Result<Vec<u8>, RegistryError> {
+        let mut request = self.agent.get(url);
+        if let Some(accept) = accept {
+            request = request.header("Accept", accept);
+        }
+        let response = request
             .call()
             .map_err(|error| convert_ureq_error(url, error))?;
         let status = response.status();
@@ -133,13 +160,20 @@ impl RegistryClient {
         response
             .into_body()
             .into_with_config()
-            .limit(TARBALL_BODY_LIMIT)
+            .limit(body_limit)
             .read_to_vec()
             .map_err(|error| convert_ureq_error(url, error))
     }
 }
 
 const TARBALL_BODY_LIMIT: u64 = 1024 * 1024 * 1024;
+const PACKUMENT_BODY_LIMIT: u64 = 64 * 1024 * 1024;
+const REQUEST_TIMEOUT_SECS: u64 = 600;
+const CONNECT_TIMEOUT_SECS: u64 = 30;
+const RETRY_DELAYS: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(5),
+];
 
 fn convert_ureq_error(url: &str, error: ureq::Error) -> RegistryError {
     match error {
