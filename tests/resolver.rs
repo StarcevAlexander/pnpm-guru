@@ -174,7 +174,7 @@ fn optional_peers_are_recorded_but_never_installed() {
     let resolution = resolve_roots(&[("plugin-host", "1.0.0")], &index);
     assert_eq!(resolution.peer_requests.len(), 1);
     assert!(
-        resolution.packages.is_empty(),
+        !resolution.packages.iter().any(|(name, _)| name == "react"),
         "optional peers stay out of the graph even when the registry has them"
     );
     assert!(

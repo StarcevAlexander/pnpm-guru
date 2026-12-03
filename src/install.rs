@@ -358,9 +358,16 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
     } else {
         root.dev_dependencies()
     };
+    let root_optional = root.optional_dependencies();
     lockfile.importers.insert(
         String::from("."),
-        importer_entry(&root_production, &root_dev, &locals, &root_edges),
+        importer_entry(
+            &root_production,
+            &root_dev,
+            &root_optional,
+            &locals,
+            &root_edges,
+        ),
     );
     for package in workspace_packages.values() {
         let key = relative_to(project, &package.dir);
@@ -387,6 +394,13 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
                     .dev_dependencies
                     .insert(dep_name, DependencyEntry::new(specifier, version));
             }
+        }
+        for (dep_name, specifier) in package.package_json.optional_dependencies() {
+            let version =
+                importer_version_for(&dep_name, &specifier, context_edges, &workspace_relatives);
+            entry
+                .optional_dependencies
+                .insert(dep_name, DependencyEntry::new(specifier, version));
         }
         lockfile.importers.insert(key, entry);
     }
@@ -789,7 +803,12 @@ fn resolve_online(
         let mut missing: Vec<String> = resolution
             .skipped
             .iter()
-            .filter(|skipped| matches!(skipped.reason, SkippedReason::UnknownPackage))
+            .filter(|skipped| {
+                matches!(
+                    skipped.reason,
+                    SkippedReason::UnknownPackage | SkippedReason::OptionalNotSatisfiable
+                )
+            })
             .map(|skipped| skipped.name.clone())
             .chain(
                 resolution
@@ -967,6 +986,7 @@ fn build_lockfile(resolution: &Resolution, index: &RegistryIndex) -> Lockfile {
 fn importer_entry(
     production: &[(String, String)],
     dev: &[(String, String)],
+    optional: &[(String, String)],
     locals: &BTreeMap<String, LocalDependency>,
     root_edges: &BTreeMap<String, String>,
 ) -> ImporterEntry {
@@ -990,6 +1010,13 @@ fn importer_entry(
         }
         let version = root_edges.get(name).cloned();
         entry.dev_dependencies.insert(
+            name.clone(),
+            DependencyEntry::new(specifier.clone(), version),
+        );
+    }
+    for (name, specifier) in optional {
+        let version = root_edges.get(name).cloned();
+        entry.optional_dependencies.insert(
             name.clone(),
             DependencyEntry::new(specifier.clone(), version),
         );

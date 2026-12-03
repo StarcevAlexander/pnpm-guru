@@ -48,13 +48,34 @@ fn comparator_matches(version: &Version, comparator: &str) -> bool {
     }
 }
 
+/// Splits one `||`-free clause into comparator tokens, reattaching operators
+/// that npm allows to be separated from their version by whitespace
+/// (`">= 2.1.2 < 3.0.0"` yields `[">=2.1.2", "<3.0.0"]`).
+fn clause_comparators(part: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pending: Option<String> = None;
+    for token in part.split_whitespace() {
+        if matches!(token, ">=" | "<=" | ">" | "<" | "=" | "^" | "~") {
+            pending = Some(token.to_string());
+            continue;
+        }
+        let merged = match pending.take() {
+            Some(operator) => format!("{operator}{token}"),
+            None => token.to_string(),
+        };
+        out.push(merged);
+    }
+    out
+}
+
 fn or_part_matches(version: &Version, part: &str) -> bool {
     let part = part.trim();
     if let Some((lower, upper)) = part.split_once(" - ") {
         return comparator_matches(version, &format!(">= {lower}"))
             && comparator_matches(version, &format!("<= {upper}"));
     }
-    part.split_whitespace()
+    clause_comparators(part)
+        .iter()
         .all(|comparator| comparator_matches(version, comparator))
 }
 
@@ -86,7 +107,8 @@ pub fn satisfies_strict(version: &Version, range: &str) -> bool {
             comparator_strict(version, &format!(">={}", lower.trim()))
                 && comparator_strict(version, &format!("<={}", upper.trim()))
         } else {
-            part.split_whitespace()
+            clause_comparators(part)
+                .iter()
                 .all(|comparator| comparator_strict(version, comparator))
         };
         matched && clause_allows_prerelease(version, part)
@@ -122,15 +144,23 @@ fn comparator_strict(version: &Version, token: &str) -> bool {
 
 fn clause_allows_prerelease(version: &Version, part: &str) -> bool {
     let part = part.trim();
-    let mut tokens: Vec<&str> = Vec::new();
-    if let Some((lower, upper)) = part.split_once(" - ") {
-        tokens.push(lower.trim());
-        tokens.push(upper.trim());
+    let tokens: Vec<String> = if let Some((lower, upper)) = part.split_once(" - ") {
+        vec![lower.trim().to_string(), upper.trim().to_string()]
     } else {
-        tokens.extend(part.split_whitespace());
-    }
+        clause_comparators(part)
+    };
     tokens.iter().any(|token| {
-        let stripped = token.trim_start_matches(|c: char| "^~>=< *".contains(c));
+        let (operator, raw) = split_operator(token);
+        let stripped = raw.trim();
+        if matches!(operator, ">" | "<" | ">=" | "<=" | "=" | "^" | "~") {
+            if let Ok(comparator) = Version::parse(stripped) {
+                return comparator.is_prerelease()
+                    && comparator.major == version.major
+                    && comparator.minor == version.minor
+                    && comparator.patch == version.patch;
+            }
+            return false;
+        }
         let Ok(comparator) = Version::parse(stripped) else {
             return false;
         };
@@ -138,6 +168,24 @@ fn clause_allows_prerelease(version: &Version, part: &str) -> bool {
             && comparator.major == version.major
             && comparator.minor == version.minor
             && comparator.patch == version.patch
+    })
+}
+
+/// Whether every comparator of every `||` clause parses as valid npm range
+/// syntax. Space-separated operators are tolerated, matching npm.
+pub fn range_is_parsable(range: &str) -> bool {
+    range.split(" || ").any(|part| {
+        let part = part.trim();
+        if part.is_empty() {
+            return true;
+        }
+        if let Some((lower, upper)) = part.split_once(" - ") {
+            return Range::parse(format!(">={}", lower.trim())).is_ok()
+                && Range::parse(format!("<={}", upper.trim())).is_ok();
+        }
+        clause_comparators(part)
+            .iter()
+            .all(|comparator| Range::parse(comparator).is_ok())
     })
 }
 

@@ -38,7 +38,7 @@ pub use registry::{PackageEntry, RegistryIndex};
 pub use resolution::{
     PeerRequest, Resolution, Skipped, SkippedReason, WorkspaceLink, resolve_graph,
 };
-pub use semver_ext::{parse_range, parse_version, satisfies, satisfies_strict};
+pub use semver_ext::{parse_range, parse_version, range_is_parsable, satisfies, satisfies_strict};
 pub use store::{ContentStore, sha256_hex};
 pub use tarball::{TarballError, UnpackedTarball, ssri_sha512, unpack_tarball};
 pub use workspaces::{WorkspacePackage, discover, patterns_for_project};

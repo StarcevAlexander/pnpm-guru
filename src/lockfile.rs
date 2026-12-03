@@ -46,6 +46,9 @@ pub struct ImporterEntry {
     /// Dev dependencies.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dev_dependencies: BTreeMap<String, DependencyEntry>,
+    /// Optional dependencies.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub optional_dependencies: BTreeMap<String, DependencyEntry>,
 }
 
 /// One dependency as recorded for an importer: requested range plus the

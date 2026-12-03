@@ -264,25 +264,8 @@ fn skip_reason_for(name: &str, range: &str, index: &RegistryIndex) -> SkippedRea
     if !index.packages.contains_key(name) {
         return SkippedReason::UnknownPackage;
     }
-    if !range_parsable(range) {
+    if !semver_ext::range_is_parsable(range) {
         return SkippedReason::InvalidRange(String::from("range syntax is not valid npm"));
     }
     SkippedReason::NoMatchingVersion
 }
-
-fn range_parsable(range: &str) -> bool {
-    range.split(" || ").any(|part| {
-        let part = part.trim();
-        if part.is_empty() {
-            return true;
-        }
-        if let Some((lower, upper)) = part.split_once(" - ") {
-            return RangeParse::parse(format!(">={lower}")).is_ok()
-                && RangeParse::parse(format!("<={upper}")).is_ok();
-        }
-        part.split_whitespace()
-            .all(|comparator| RangeParse::parse(comparator).is_ok())
-    })
-}
-
-use node_semver::Range as RangeParse;
