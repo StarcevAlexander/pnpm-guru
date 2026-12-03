@@ -460,7 +460,9 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
             continue;
         };
         let mut entry = ImporterEntry::default();
-        for (dep_name, specifier) in package.package_json.production_dependencies() {
+        let mut dependencies = package.package_json.production_dependencies();
+        dependencies.extend(package.package_json.peer_dependencies());
+        for (dep_name, specifier) in dependencies {
             let version = importer_version_for(
                 &dep_name,
                 &specifier,
