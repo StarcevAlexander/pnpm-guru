@@ -339,6 +339,10 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| node_modules.clone());
+        let peer_names: BTreeSet<String> = index
+            .entry(name.as_str(), version.as_str())
+            .map(|entry| entry.peer_dependencies.keys().cloned().collect())
+            .unwrap_or_default();
         if let Some(context_edges) = resolution.edges.get(&plain_key) {
             for (dep_name, dep_version) in context_edges {
                 let dep_key = resolution
@@ -353,6 +357,15 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
                     .join(dep_name);
                 if !dep_real.exists() {
                     continue;
+                }
+                let _ = link_into(&context, dep_name, &dep_real);
+                if peer_names.contains(dep_name) {
+                    report.peer_links.push(PeerLink {
+                        package: name.clone(),
+                        version: version.clone(),
+                        peer: dep_name.clone(),
+                        peer_version: dep_version.clone(),
+                    });
                 }
                 let Ok(dep_json) = read_package_json(&dep_real) else {
                     continue;
@@ -397,7 +410,7 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
         });
     }
 
-    link_peer_and_dep_context(&resolution, &index, &locals, &node_modules, &mut report);
+    link_peer_and_dep_context(&resolution, &locals, &node_modules, &mut report);
 
     report.installed = installed;
 
@@ -718,7 +731,6 @@ fn install_local(
 
 fn link_peer_and_dep_context(
     resolution: &Resolution,
-    index: &RegistryIndex,
     locals: &BTreeMap<String, LocalDependency>,
     node_modules: &Path,
     report: &mut InstallReport,
@@ -755,39 +767,6 @@ fn link_peer_and_dep_context(
             .cloned()
             .or_else(|| highest_instance(name))
     };
-    for (name, version) in &resolution.packages {
-        let plain = format!("{name}@{version}");
-        let instance = resolution
-            .instance_keys
-            .get(&plain)
-            .cloned()
-            .unwrap_or_else(|| plain.clone());
-        let Some(context_edges) = resolution.edges.get(&plain) else {
-            continue;
-        };
-        let context = node_modules
-            .join(".pnpm")
-            .join(&instance)
-            .join("node_modules");
-        let peer_names: BTreeSet<String> = index
-            .entry(name, version)
-            .map(|entry| entry.peer_dependencies.keys().cloned().collect())
-            .unwrap_or_default();
-        for (dep, dep_version) in context_edges {
-            let Some(target) = link_target(dep, dep_version) else {
-                continue;
-            };
-            let _ = link_into(&context, dep, &target);
-            if peer_names.contains(dep) {
-                report.peer_links.push(PeerLink {
-                    package: name.clone(),
-                    version: version.clone(),
-                    peer: dep.clone(),
-                    peer_version: dep_version.clone(),
-                });
-            }
-        }
-    }
     for local in locals.values() {
         if local.protocol == "link" {
             continue;
