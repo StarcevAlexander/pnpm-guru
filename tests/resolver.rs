@@ -228,6 +228,34 @@ fn peer_suffixed_instance_keys_list_peers_sorted_by_name() {
 }
 
 #[test]
+fn peer_suffixes_nest_the_peers_own_suffix() {
+    let registry = json!({
+        "animations": {"1.0.0": {"peer_dependencies": {"core": "^2.0.0"}}},
+        "core": {"2.0.0": {"peer_dependencies": {"rxjs": "^3.0.0", "zone": "^4.0.0"}}},
+        "rxjs": {"3.0.0": {}},
+        "zone": {"4.0.0": {}}
+    });
+    let index = RegistryIndex::from_json(&registry);
+    let resolution = resolve_roots(&[("animations", "1.0.0")], &index);
+    assert_eq!(
+        resolution.instance_keys["animations@1.0.0"],
+        "animations@1.0.0(core@2.0.0(rxjs@3.0.0)(zone@4.0.0))"
+    );
+}
+
+#[test]
+fn mutual_peers_terminate_without_recursing_forever() {
+    let registry = json!({
+        "a": {"1.0.0": {"peer_dependencies": {"b": "^1.0.0"}}},
+        "b": {"1.0.0": {"peer_dependencies": {"a": "^1.0.0"}}}
+    });
+    let index = RegistryIndex::from_json(&registry);
+    let resolution = resolve_roots(&[("a", "1.0.0")], &index);
+    assert!(resolution.instance_keys.contains_key("a@1.0.0"));
+    assert!(resolution.instance_keys.contains_key("b@1.0.0"));
+}
+
+#[test]
 fn plain_instances_have_plain_instance_keys() {
     let index = fixture_registry();
     let resolution = resolve_roots(&[("express", "^4.16.0")], &index);

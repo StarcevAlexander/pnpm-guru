@@ -1,6 +1,6 @@
 [package]
 name = "pnpm-guru"
-version = "0.9.2"
+version = "0.9.3"
 edition = "2024"
 description = "pnpm-style package manager core for Rust - package.json parsing, npm semver ranges, dependency resolution, registry HTTP client, tarball installs with integrity checks, lifecycle scripts, bin linking, pnpm-lock.yaml read/write, content-addressable store and node_modules assembly"
 license = "MIT OR Apache-2.0"

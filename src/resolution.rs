@@ -155,7 +155,38 @@ pub fn resolve_graph(
                     .edges
                     .entry(context)
                     .or_default()
-                    .insert(name, peer_version);
+                    .insert(name.clone(), peer_version.clone());
+                let instance = format!("{name}@{peer_version}");
+                if let Some(entry) = index.entry(&name, &peer_version) {
+                    for (dep_name, dep_range) in &entry.dependencies {
+                        queue.push_back((
+                            instance.clone(),
+                            dep_name.clone(),
+                            dep_range.clone(),
+                            DepKind::Required,
+                            false,
+                        ));
+                    }
+                    for (dep_name, dep_range) in &entry.optional_dependencies {
+                        queue.push_back((
+                            instance.clone(),
+                            dep_name.clone(),
+                            dep_range.clone(),
+                            DepKind::Optional,
+                            false,
+                        ));
+                    }
+                    for (dep_name, dep_range) in &entry.peer_dependencies {
+                        let optional = entry.optional_peers.contains(dep_name);
+                        queue.push_back((
+                            instance.clone(),
+                            dep_name.clone(),
+                            dep_range.clone(),
+                            DepKind::Peer,
+                            optional,
+                        ));
+                    }
+                }
             }
             continue;
         }
@@ -218,32 +249,52 @@ pub fn resolve_graph(
 }
 
 /// Builds the peer-suffixed context key of every resolved instance: each
-/// peer the instance actually resolved links with joins as a
-/// `(peer@version)` segment, peers sorted by name.
+/// peer the instance actually resolved joins as a `(peer@key)` segment,
+/// peers sorted by name, and the peer's own suffix nests inside its
+/// segment the way pnpm writes snapshot keys.
 fn instance_keys(resolution: &Resolution, index: &RegistryIndex) -> BTreeMap<String, String> {
-    let mut keys = BTreeMap::new();
+    let mut memo: BTreeMap<String, String> = BTreeMap::new();
+    let mut computing: BTreeSet<String> = BTreeSet::new();
     for (name, version) in &resolution.packages {
-        let plain = format!("{name}@{version}");
-        let mut suffix = String::new();
-        if let Some(edges) = resolution.edges.get(&plain)
-            && let Some(entry) = index.entry(name, version)
-        {
-            for peer in entry.peer_dependencies.keys() {
-                if let Some(peer_version) = edges.get(peer) {
-                    suffix.push_str(&format!("({peer}@{peer_version})"));
-                }
+        suffixed_key(name, version, resolution, index, &mut memo, &mut computing);
+    }
+    memo
+}
+
+fn suffixed_key(
+    name: &str,
+    version: &str,
+    resolution: &Resolution,
+    index: &RegistryIndex,
+    memo: &mut BTreeMap<String, String>,
+    computing: &mut BTreeSet<String>,
+) -> String {
+    let plain = format!("{name}@{version}");
+    if let Some(done) = memo.get(&plain) {
+        return done.clone();
+    }
+    if !computing.insert(plain.clone()) {
+        return plain.clone();
+    }
+    let mut suffix = String::new();
+    if let Some(edges) = resolution.edges.get(&plain)
+        && let Some(entry) = index.entry(name, version)
+    {
+        for peer in entry.peer_dependencies.keys() {
+            if let Some(peer_version) = edges.get(peer) {
+                let peer_key = suffixed_key(peer, peer_version, resolution, index, memo, computing);
+                suffix.push_str(&format!("({peer_key})"));
             }
         }
-        keys.insert(
-            plain,
-            if suffix.is_empty() {
-                format!("{name}@{version}")
-            } else {
-                format!("{name}@{version}{suffix}")
-            },
-        );
     }
-    keys
+    let key = if suffix.is_empty() {
+        plain.clone()
+    } else {
+        format!("{plain}{suffix}")
+    };
+    computing.remove(&plain);
+    memo.insert(plain, key.clone());
+    key
 }
 
 /// Picks the highest version of `name` satisfying `range`, memoized per
@@ -283,7 +334,6 @@ fn peer_version_for(
         .iter()
         .filter(|(package_name, _)| package_name == name)
         .filter_map(|(_, version)| Version::parse(version).ok())
-        .filter(|version| semver_ext::satisfies_strict(version, range))
         .collect();
     existing.sort();
     if let Some(best) = existing.pop() {

@@ -242,6 +242,7 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
         if !options.production {
             deps.extend(package.package_json.dev_dependencies());
         }
+        deps.extend(package.package_json.peer_dependencies());
         let deps: Vec<(String, String)> = sorted_unique(deps)
             .into_iter()
             .filter(|(_name, range)| !is_local_range(range))
@@ -450,7 +451,7 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
             &root_optional,
             &locals,
             &root_edges,
-            &index,
+            &resolution.instance_keys,
         ),
     );
     for package in workspace_packages.values() {
@@ -465,7 +466,7 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
                 &specifier,
                 context_edges,
                 &workspace_relatives,
-                &index,
+                &resolution.instance_keys,
             );
             entry
                 .dependencies
@@ -478,7 +479,7 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
                     &specifier,
                     context_edges,
                     &workspace_relatives,
-                    &index,
+                    &resolution.instance_keys,
                 );
                 entry
                     .dev_dependencies
@@ -491,7 +492,7 @@ pub fn install(project: &Path, options: &InstallOptions) -> Result<InstallReport
                 &specifier,
                 context_edges,
                 &workspace_relatives,
-                &index,
+                &resolution.instance_keys,
             );
             entry
                 .optional_dependencies
@@ -1173,7 +1174,7 @@ fn importer_entry(
     optional: &[(String, String)],
     locals: &BTreeMap<String, LocalDependency>,
     root_edges: &BTreeMap<String, String>,
-    index: &RegistryIndex,
+    instance_keys: &BTreeMap<String, String>,
 ) -> ImporterEntry {
     let mut entry = ImporterEntry::default();
     for (name, specifier) in production {
@@ -1182,7 +1183,9 @@ fn importer_entry(
                 "workspace" => format!("link:{}", local.relative),
                 other => format!("{other}:{}", local.relative),
             }),
-            None => importer_version_for(name, specifier, root_edges, &BTreeMap::new(), index),
+            None => {
+                importer_version_for(name, specifier, root_edges, &BTreeMap::new(), instance_keys)
+            }
         };
         entry.dependencies.insert(
             name.clone(),
@@ -1193,14 +1196,16 @@ fn importer_entry(
         if locals.contains_key(name) {
             continue;
         }
-        let version = importer_version_for(name, specifier, root_edges, &BTreeMap::new(), index);
+        let version =
+            importer_version_for(name, specifier, root_edges, &BTreeMap::new(), instance_keys);
         entry.dev_dependencies.insert(
             name.clone(),
             DependencyEntry::new(specifier.clone(), version),
         );
     }
     for (name, specifier) in optional {
-        let version = importer_version_for(name, specifier, root_edges, &BTreeMap::new(), index);
+        let version =
+            importer_version_for(name, specifier, root_edges, &BTreeMap::new(), instance_keys);
         entry.optional_dependencies.insert(
             name.clone(),
             DependencyEntry::new(specifier.clone(), version),
@@ -1214,7 +1219,7 @@ fn importer_version_for(
     specifier: &str,
     context_edges: &BTreeMap<String, String>,
     workspace_relatives: &BTreeMap<String, String>,
-    index: &RegistryIndex,
+    instance_keys: &BTreeMap<String, String>,
 ) -> Option<String> {
     if is_local_range(specifier) {
         return workspace_relatives
@@ -1222,15 +1227,13 @@ fn importer_version_for(
             .map(|relative| format!("link:{relative}"));
     }
     let version = context_edges.get(dep_name).cloned()?;
-    let mut suffix = String::new();
-    if let Some(entry) = index.entry(dep_name, &version) {
-        for peer in entry.peer_dependencies.keys() {
-            if let Some(peer_version) = context_edges.get(peer) {
-                suffix.push_str(&format!("({peer}@{peer_version})"));
-            }
-        }
+    let plain = format!("{dep_name}@{version}");
+    if let Some(suffixed) = instance_keys.get(&plain)
+        && let Some(stripped) = suffixed.strip_prefix(&format!("{dep_name}@"))
+    {
+        return Some(stripped.to_string());
     }
-    Some(format!("{version}{suffix}"))
+    Some(version)
 }
 
 fn sorted_unique(dependencies: Vec<(String, String)>) -> Vec<(String, String)> {
