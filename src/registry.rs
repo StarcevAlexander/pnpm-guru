@@ -1,7 +1,7 @@
 //! In-memory packument indexes and registry response parsing.
 use node_semver::Version;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One published version of a package as recorded in a packument.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,6 +14,8 @@ pub struct PackageEntry {
     pub optional_dependencies: BTreeMap<String, String>,
     /// Peer dependencies declared by this version.
     pub peer_dependencies: BTreeMap<String, String>,
+    /// Peer names marked optional via `peerDependenciesMeta`.
+    pub optional_peers: BTreeSet<String>,
     /// SSRI integrity of the tarball, when the registry provides one.
     pub integrity: Option<String>,
     /// Registry-relative tarball URL, when the registry provides one.
@@ -44,6 +46,7 @@ impl RegistryIndex {
                             dependencies: BTreeMap::new(),
                             optional_dependencies: BTreeMap::new(),
                             peer_dependencies: BTreeMap::new(),
+                            optional_peers: BTreeSet::new(),
                             integrity: None,
                             tarball: None,
                         };
@@ -61,6 +64,20 @@ impl RegistryIndex {
                                         if let Some(range) = dep_range.as_str() {
                                             target.insert(dep_name.clone(), range.to_string());
                                         }
+                                    }
+                                }
+                            }
+                            if let Some(peers_meta) = meta_obj
+                                .get("peer_dependencies_meta")
+                                .and_then(|d| d.as_object())
+                            {
+                                for (peer_name, meta_value) in peers_meta {
+                                    let optional = meta_value
+                                        .get("optional")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    if optional {
+                                        entry.optional_peers.insert(peer_name.clone());
                                     }
                                 }
                             }
@@ -123,6 +140,7 @@ impl RegistryIndex {
                 dependencies: BTreeMap::new(),
                 optional_dependencies: BTreeMap::new(),
                 peer_dependencies: BTreeMap::new(),
+                optional_peers: BTreeSet::new(),
                 integrity: None,
                 tarball: None,
             };
@@ -138,6 +156,20 @@ impl RegistryIndex {
                             if let Some(range) = dep_range.as_str() {
                                 target.insert(dep_name.clone(), range.to_string());
                             }
+                        }
+                    }
+                }
+                if let Some(peers_meta) = meta_obj
+                    .get("peerDependenciesMeta")
+                    .and_then(Value::as_object)
+                {
+                    for (peer_name, meta_value) in peers_meta {
+                        let optional = meta_value
+                            .get("optional")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if optional {
+                            entry.optional_peers.insert(peer_name.clone());
                         }
                     }
                 }

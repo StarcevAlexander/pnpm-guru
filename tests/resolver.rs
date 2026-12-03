@@ -160,6 +160,32 @@ fn peer_requests_are_collected_and_auto_installed_by_range() {
 }
 
 #[test]
+fn optional_peers_are_recorded_but_never_installed() {
+    let registry = json!({
+        "plugin-host": {
+            "1.0.0": {
+                "peer_dependencies": {"react": "^18.0.0"},
+                "peer_dependencies_meta": {"react": {"optional": true}}
+            }
+        },
+        "react": {"18.2.0": {}}
+    });
+    let index = RegistryIndex::from_json(&registry);
+    let resolution = resolve_roots(&[("plugin-host", "1.0.0")], &index);
+    assert_eq!(resolution.peer_requests.len(), 1);
+    assert!(
+        resolution.packages.is_empty(),
+        "optional peers stay out of the graph even when the registry has them"
+    );
+    assert!(
+        !resolution
+            .edges
+            .get("plugin-host@1.0.0")
+            .is_some_and(|edges| edges.contains_key("react"))
+    );
+}
+
+#[test]
 fn conflicting_ranges_keep_parallel_versions() {
     let registry = json!({
         "app-core": {"1.0.0": {"dependencies": {"shared": "^1.0.0"}}},

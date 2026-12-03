@@ -95,7 +95,7 @@ pub fn resolve_graph(
     let mut resolution = Resolution::default();
     let mut seen: HashSet<(String, String, String)> = HashSet::new();
     let mut choices: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
-    let mut queue: VecDeque<(String, String, String, DepKind)> = VecDeque::new();
+    let mut queue: VecDeque<(String, String, String, DepKind, bool)> = VecDeque::new();
 
     for (context, dependencies) in importers {
         for (name, range) in dependencies {
@@ -104,11 +104,12 @@ pub fn resolve_graph(
                 name.clone(),
                 range.clone(),
                 DepKind::Required,
+                false,
             ));
         }
     }
 
-    while let Some((context, name, range, kind)) = queue.pop_front() {
+    while let Some((context, name, range, kind, optional_peer)) = queue.pop_front() {
         if !seen.insert((context.clone(), name.clone(), range.clone())) {
             continue;
         }
@@ -137,6 +138,9 @@ pub fn resolve_graph(
                 range: range.clone(),
                 required_by: context.clone(),
             });
+            if optional_peer {
+                continue;
+            }
             if let Some((peer_version, fresh)) =
                 peer_version_for(&name, &range, index, &mut choices, &mut resolution.packages)
             {
@@ -181,6 +185,7 @@ pub fn resolve_graph(
                 dep_name.clone(),
                 dep_range.clone(),
                 DepKind::Required,
+                false,
             ));
         }
         for (dep_name, dep_range) in &entry.optional_dependencies {
@@ -189,14 +194,17 @@ pub fn resolve_graph(
                 dep_name.clone(),
                 dep_range.clone(),
                 DepKind::Optional,
+                false,
             ));
         }
         for (dep_name, dep_range) in &entry.peer_dependencies {
+            let optional = entry.optional_peers.contains(dep_name);
             queue.push_back((
                 instance.clone(),
                 dep_name.clone(),
                 dep_range.clone(),
                 DepKind::Peer,
+                optional,
             ));
         }
     }

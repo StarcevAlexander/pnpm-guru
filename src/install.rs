@@ -3,7 +3,7 @@
 
 use crate::bins::link_bins;
 #[cfg(feature = "registry")]
-use crate::client::{DEFAULT_REGISTRY, RegistryClient};
+use crate::client::{DEFAULT_REGISTRY, RegistryClient, RegistryError};
 use crate::lifecycle;
 use crate::lockfile::Settings;
 use crate::lockfile::{
@@ -776,11 +776,12 @@ fn resolve_online(
     let client = RegistryClient::new(registry);
     let mut index = RegistryIndex::default();
     let mut fetched: BTreeSet<String> = BTreeSet::new();
+    let mut missing_from_registry: BTreeSet<String> = BTreeSet::new();
     let resolution = loop {
         for dependencies in importers.values() {
             for (name, _) in dependencies {
                 if fetched.insert(name.clone()) {
-                    index.extend(client.packument_index(name)?);
+                    fetch_packument(&client, name, &mut index, &mut missing_from_registry)?;
                 }
             }
         }
@@ -796,6 +797,7 @@ fn resolve_online(
                     .iter()
                     .map(|request| request.name.clone()),
             )
+            .filter(|name| !missing_from_registry.contains(name))
             .filter(|name| fetched.insert(name.clone()))
             .collect();
         missing.sort();
@@ -804,7 +806,7 @@ fn resolve_online(
             break resolution;
         }
         for name in missing {
-            index.extend(client.packument_index(&name)?);
+            fetch_packument(&client, &name, &mut index, &mut missing_from_registry)?;
         }
     };
     report.skipped.extend(resolution.skipped.clone());
@@ -812,6 +814,26 @@ fn resolve_online(
         .peer_requests
         .extend(resolution.peer_requests.clone());
     Ok((resolution, index))
+}
+
+#[cfg(feature = "registry")]
+fn fetch_packument(
+    client: &RegistryClient,
+    name: &str,
+    index: &mut RegistryIndex,
+    missing_from_registry: &mut BTreeSet<String>,
+) -> Result<(), InstallError> {
+    match client.packument_index(name) {
+        Ok(packument_index) => {
+            index.extend(packument_index);
+            Ok(())
+        }
+        Err(RegistryError::Status { status: 404, .. }) => {
+            missing_from_registry.insert(name.to_string());
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn resolve_offline(
