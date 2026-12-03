@@ -26,8 +26,13 @@ pub enum TarballError {
         raw: String,
     },
     /// The tarball contains no `package.json`.
-    #[error("tarball has no package.json")]
-    NoPackageJson,
+    #[error("tarball for {name}@{version} has no package.json")]
+    NoPackageJson {
+        /// The package whose tarball was rejected.
+        name: String,
+        /// The version whose tarball was rejected.
+        version: String,
+    },
     /// The gzip/tar data is malformed.
     #[error("invalid gzip/tar data: {0}")]
     Archive(String),
@@ -149,8 +154,7 @@ pub fn unpack_tarball(
     let tar = GzDecoder::new(gz);
     let mut archive = Archive::new(tar);
     let mut manifest = PackageManifest::new(fallback_name, fallback_version);
-    let mut package_json: Option<PackageJson> = None;
-    let mut files = 0usize;
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     for entry in archive
         .entries()
         .map_err(|e| TarballError::Archive(e.to_string()))?
@@ -165,24 +169,45 @@ pub fn unpack_tarball(
         if path.is_empty() || path.ends_with('/') || path == "pax_global_header" {
             continue;
         }
-        if entry.header().entry_type().is_dir() {
-            continue;
-        }
-        if entry.header().entry_type().is_symlink() {
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_dir() || entry_type.is_symlink() {
             continue;
         }
         let mut data = Vec::new();
         entry
             .read_to_end(&mut data)
             .map_err(|e| TarballError::Archive(e.to_string()))?;
-        if path == "package.json" {
-            package_json = Some(PackageJson::parse(&String::from_utf8_lossy(&data))?);
+        entries.push((path.to_string(), data));
+    }
+    let roots: Vec<&str> = entries
+        .iter()
+        .filter_map(|(path, _)| path.split('/').next())
+        .collect();
+    if let Some(root) = roots.first()
+        && !root.is_empty()
+        && roots.iter().all(|candidate| candidate == root)
+    {
+        let prefix = format!("{root}/");
+        for (path, _) in &mut entries {
+            if let Some(stripped) = path.strip_prefix(&prefix) {
+                *path = stripped.to_string();
+            }
         }
-        let hash = store.put_bytes(&data)?;
-        manifest = manifest.add_file(path.to_string(), hash, data.len() as u64);
+    }
+    let mut package_json: Option<PackageJson> = None;
+    let mut files = 0usize;
+    for (path, data) in &entries {
+        if path == "package.json" {
+            package_json = Some(PackageJson::parse(&String::from_utf8_lossy(data))?);
+        }
+        let hash = store.put_bytes(data)?;
+        manifest = manifest.add_file(path.clone(), hash, data.len() as u64);
         files += 1;
     }
-    let package_json = package_json.ok_or(TarballError::NoPackageJson)?;
+    let package_json = package_json.ok_or_else(|| TarballError::NoPackageJson {
+        name: fallback_name.to_string(),
+        version: fallback_version.to_string(),
+    })?;
     if let Some(name) = &package_json.name {
         manifest.name = name.clone();
     }
@@ -256,7 +281,7 @@ mod tests {
         let tgz = build_tgz(&[("index.js", "x")]);
         let store = ContentStore::new(std::env::temp_dir().join("pnpm-guru-test-tarball3"));
         let err = unpack_tarball(&store, &tgz, None, "a", "1.0.0").unwrap_err();
-        assert!(matches!(err, TarballError::NoPackageJson));
+        assert!(matches!(err, TarballError::NoPackageJson { .. }));
     }
 
     #[test]
@@ -295,6 +320,69 @@ mod tests {
             .collect();
         assert_eq!(paths, ["package.json", "dist/index.js"]);
         assert_eq!(unpacked.files, 2);
+    }
+
+    #[test]
+    fn named_root_tarballs_strip_the_root_directory() {
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = Builder::new(encoder);
+        for (path, content) in [
+            (
+                "d3-geo/package.json",
+                r#"{"name":"@types/d3-geo","version":"3.1.1"}"#,
+            ),
+            ("d3-geo/index.d.ts", "export const x: number"),
+            ("d3-geo/LICENSE", "MIT"),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, path, content.as_bytes())
+                .unwrap();
+        }
+        let tgz = builder.into_inner().unwrap().finish().unwrap();
+
+        let store = ContentStore::new(std::env::temp_dir().join("pnpm-guru-test-tarball5"));
+        let unpacked = unpack_tarball(&store, &tgz, None, "@types/d3-geo", "3.1.1").unwrap();
+        let paths: Vec<&str> = unpacked
+            .manifest
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["package.json", "index.d.ts", "LICENSE"]);
+        assert_eq!(unpacked.package_json.name.as_deref(), Some("@types/d3-geo"));
+    }
+
+    #[test]
+    fn rootless_tarballs_keep_their_paths() {
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = Builder::new(encoder);
+        for (path, content) in [
+            ("package.json", r#"{"name":"loose","version":"1.0.0"}"#),
+            ("lib/index.js", "x"),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, path, content.as_bytes())
+                .unwrap();
+        }
+        let tgz = builder.into_inner().unwrap().finish().unwrap();
+
+        let store = ContentStore::new(std::env::temp_dir().join("pnpm-guru-test-tarball6"));
+        let unpacked = unpack_tarball(&store, &tgz, None, "loose", "1.0.0").unwrap();
+        let paths: Vec<&str> = unpacked
+            .manifest
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["package.json", "lib/index.js"]);
     }
 
     #[test]
