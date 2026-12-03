@@ -165,6 +165,9 @@ pub fn unpack_tarball(
         if path.is_empty() || path.ends_with('/') || path == "pax_global_header" {
             continue;
         }
+        if entry.header().entry_type().is_dir() {
+            continue;
+        }
         if entry.header().entry_type().is_symlink() {
             continue;
         }
@@ -254,6 +257,44 @@ mod tests {
         let store = ContentStore::new(std::env::temp_dir().join("pnpm-guru-test-tarball3"));
         let err = unpack_tarball(&store, &tgz, None, "a", "1.0.0").unwrap_err();
         assert!(matches!(err, TarballError::NoPackageJson));
+    }
+
+    #[test]
+    fn directory_entries_without_trailing_slash_are_skipped() {
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = Builder::new(encoder);
+        let mut dir_header = tar::Header::new_gnu();
+        dir_header.set_entry_type(tar::EntryType::Directory);
+        dir_header.set_size(0);
+        dir_header.set_mode(0o755);
+        dir_header.set_cksum();
+        builder
+            .append_data(&mut dir_header, "package/dist", b"" as &[u8])
+            .unwrap();
+        for (path, content) in [
+            ("package.json", r#"{"name":"a","version":"1.0.0"}"#),
+            ("dist/index.js", "module.exports = 1"),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, path, content.as_bytes())
+                .unwrap();
+        }
+        let tgz = builder.into_inner().unwrap().finish().unwrap();
+
+        let store = ContentStore::new(std::env::temp_dir().join("pnpm-guru-test-tarball4"));
+        let unpacked = unpack_tarball(&store, &tgz, None, "a", "1.0.0").unwrap();
+        let paths: Vec<&str> = unpacked
+            .manifest
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["package.json", "dist/index.js"]);
+        assert_eq!(unpacked.files, 2);
     }
 
     #[test]
