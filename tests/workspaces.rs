@@ -1,6 +1,16 @@
-use pnpm_guru::{RegistryIndex, parse_lockfile, resolve_with_workspaces};
+use pnpm_guru::{RegistryIndex, parse_lockfile, resolve_graph};
 use serde_json::json;
 use std::collections::BTreeMap;
+
+fn resolve_root(
+    dependencies: Vec<(String, String)>,
+    workspaces: &BTreeMap<String, String>,
+    index: &RegistryIndex,
+) -> pnpm_guru::Resolution {
+    let mut importers = BTreeMap::new();
+    importers.insert(String::from("."), dependencies);
+    resolve_graph(&importers, workspaces, index)
+}
 
 #[test]
 fn workspace_deps_resolve_as_links() {
@@ -13,13 +23,18 @@ fn workspace_deps_resolve_as_links() {
     ];
     let mut workspaces = BTreeMap::new();
     workspaces.insert("shared-utils".to_string(), "1.2.3".to_string());
-    let resolution = resolve_with_workspaces(&root, &index, &workspaces);
+    let resolution = resolve_root(root, &workspaces, &index);
     assert_eq!(resolution.workspace_links.len(), 1);
     assert_eq!(resolution.workspace_links[0].name, "shared-utils");
     assert_eq!(resolution.workspace_links[0].version, "1.2.3");
     assert_eq!(resolution.workspace_links[0].specifier, "*");
-    assert_eq!(resolution.packages["express"], "4.18.2");
-    assert!(!resolution.packages.contains_key("shared-utils"));
+    assert_eq!(resolution.edges["."]["express"], "4.18.2");
+    assert!(
+        !resolution
+            .packages
+            .iter()
+            .any(|(name, _)| name == "shared-utils")
+    );
 }
 
 #[test]
@@ -28,7 +43,7 @@ fn unknown_workspace_name_is_skipped() {
     let root = vec![("missing-ws".to_string(), "workspace:^1.0.0".to_string())];
     let mut workspaces = BTreeMap::new();
     workspaces.insert("other".to_string(), "1.0.0".to_string());
-    let resolution = resolve_with_workspaces(&root, &index, &workspaces);
+    let resolution = resolve_root(root, &workspaces, &index);
     assert!(resolution.workspace_links.is_empty());
     assert!(
         resolution
@@ -47,8 +62,8 @@ fn registry_deps_still_resolve_alongside_workspaces() {
     let root = vec![("express".to_string(), "^4.18.0".to_string())];
     let mut workspaces = BTreeMap::new();
     workspaces.insert("shared-utils".to_string(), "1.0.0".to_string());
-    let resolution = resolve_with_workspaces(&root, &index, &workspaces);
-    assert_eq!(resolution.packages["express"], "4.18.2");
+    let resolution = resolve_root(root, &workspaces, &index);
+    assert_eq!(resolution.edges["."]["express"], "4.18.2");
 }
 
 #[test]

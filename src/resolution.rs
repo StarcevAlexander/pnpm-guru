@@ -1,7 +1,8 @@
 //! Dependency graph resolution against the registry index.
 use crate::registry::RegistryIndex;
+use crate::semver_ext;
 use node_semver::Version;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 /// A dependency that could not be resolved.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,21 +39,8 @@ pub struct PeerRequest {
     pub name: String,
     /// The peer range as declared.
     pub range: String,
-    /// The package (or workspace package) declaring the peer.
+    /// The context (`name@version` or importer key) declaring the peer.
     pub required_by: String,
-}
-
-/// Two ranges of the same package resolving to different versions.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Conflict {
-    /// The package name.
-    pub name: String,
-    /// The version kept by the first-wins resolution.
-    pub kept_version: String,
-    /// The version that was rejected.
-    pub rejected_version: String,
-    /// The range that asked for the rejected version.
-    pub requested_range: String,
 }
 
 /// A `workspace:` dependency resolved to a workspace package.
@@ -64,21 +52,26 @@ pub struct WorkspaceLink {
     pub version: String,
     /// The inner specifier (`workspace:<specifier>` without the prefix).
     pub specifier: String,
-    /// Who required the dependency.
+    /// The context (`name@version` or importer key) requiring the package.
     pub required_by: String,
 }
 
 /// The outcome of resolving a dependency graph against the registry index.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Resolution {
-    /// Resolved packages as `name` to `version`.
-    pub packages: BTreeMap<String, String>,
-    /// First-wins version conflicts encountered on the way.
-    pub conflicts: Vec<Conflict>,
+    /// Resolved registry package instances as `(name, version)` pairs; one
+    /// name may carry several versions, one per distinct request range.
+    pub packages: BTreeSet<(String, String)>,
+    /// Chosen dependency versions per context: an importer key (`.` or the
+    /// workspace package path) or a `name@version` package instance.
+    pub edges: BTreeMap<String, BTreeMap<String, String>>,
     /// Dependencies that could not be resolved.
     pub skipped: Vec<Skipped>,
-    /// Peer dependency requests discovered on the way.
+    /// Peer dependency requests discovered on the way (including peers
+    /// satisfied by auto-install).
     pub peer_requests: Vec<PeerRequest>,
+    /// Package names the resolver auto-installed to satisfy peer ranges.
+    pub auto_installed: BTreeSet<String>,
     /// `workspace:` dependencies bound to workspace packages.
     pub workspace_links: Vec<WorkspaceLink>,
 }
@@ -87,141 +80,201 @@ pub struct Resolution {
 enum DepKind {
     Required,
     Optional,
+    Peer,
 }
 
-/// Resolves a dependency graph breadth-first with first-wins conflict
-/// handling and no workspace knowledge.
-pub fn resolve(root_dependencies: &[(String, String)], index: &RegistryIndex) -> Resolution {
-    resolve_inner(root_dependencies, index, &BTreeMap::new())
-}
-
-/// Resolves like [`resolve`], additionally binding `workspace:` ranges to
-/// the supplied `workspace_versions` map (`name` to `version`).
-pub fn resolve_with_workspaces(
-    root_dependencies: &[(String, String)],
-    index: &RegistryIndex,
+/// Resolves the dependency graphs of every workspace importer with pnpm
+/// semantics: one version per `(package, range)` request, several versions
+/// of one package in parallel, npm prerelease rules, and auto-install of
+/// peers into the contexts that require them.
+pub fn resolve_graph(
+    importers: &BTreeMap<String, Vec<(String, String)>>,
     workspace_versions: &BTreeMap<String, String>,
-) -> Resolution {
-    resolve_inner(root_dependencies, index, workspace_versions)
-}
-
-fn resolve_inner(
-    root_dependencies: &[(String, String)],
     index: &RegistryIndex,
-    workspace_versions: &BTreeMap<String, String>,
 ) -> Resolution {
     let mut resolution = Resolution::default();
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut resolved: BTreeMap<String, String> = BTreeMap::new();
-    let mut queue: VecDeque<(String, String, DepKind)> = VecDeque::new();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut choices: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    let mut queue: VecDeque<(String, String, String, DepKind)> = VecDeque::new();
 
-    for (name, range) in root_dependencies {
-        queue.push_back((name.clone(), range.clone(), DepKind::Required));
+    for (context, dependencies) in importers {
+        for (name, range) in dependencies {
+            queue.push_back((
+                context.clone(),
+                name.clone(),
+                range.clone(),
+                DepKind::Required,
+            ));
+        }
     }
 
-    while let Some((name, range, kind)) = queue.pop_front() {
-        if !seen.insert((name.clone(), range.clone())) {
+    while let Some((context, name, range, kind)) = queue.pop_front() {
+        if !seen.insert((context.clone(), name.clone(), range.clone())) {
             continue;
         }
 
         if let Some(inner) = range.strip_prefix("workspace:") {
             if let Some(version) = workspace_versions.get(&name) {
                 resolution.workspace_links.push(WorkspaceLink {
-                    name: name.clone(),
+                    name,
                     version: version.clone(),
                     specifier: inner.to_string(),
-                    required_by: String::from("<workspace>"),
+                    required_by: context,
                 });
             } else {
                 resolution.skipped.push(Skipped {
-                    name: name.clone(),
-                    range: range.clone(),
+                    name,
+                    range,
                     reason: SkippedReason::WorkspaceProtocol,
                 });
             }
             continue;
         }
 
-        let Some(entries) = index.packages.get(&name) else {
-            let reason = match kind {
-                DepKind::Optional => SkippedReason::OptionalNotSatisfiable,
-                _ => SkippedReason::UnknownPackage,
-            };
-            resolution.skipped.push(Skipped {
+        if kind == DepKind::Peer {
+            resolution.peer_requests.push(PeerRequest {
                 name: name.clone(),
                 range: range.clone(),
-                reason,
+                required_by: context.clone(),
             });
-            continue;
-        };
-
-        let requirement = match node_semver::Range::parse(&range) {
-            Ok(req) => req,
-            Err(e) => {
-                resolution.skipped.push(Skipped {
-                    name: name.clone(),
-                    range: range.clone(),
-                    reason: SkippedReason::InvalidRange(e.to_string()),
-                });
-                continue;
-            }
-        };
-
-        let mut candidates: Vec<&Version> = entries
-            .values()
-            .map(|e| &e.version)
-            .filter(|v| requirement.satisfies(v))
-            .collect();
-        candidates.sort();
-        let Some(chosen) = candidates.pop().map(|v| v.to_string()) else {
-            let reason = match kind {
-                DepKind::Optional => SkippedReason::OptionalNotSatisfiable,
-                _ => SkippedReason::NoMatchingVersion,
-            };
-            resolution.skipped.push(Skipped {
-                name: name.clone(),
-                range: range.clone(),
-                reason,
-            });
-            continue;
-        };
-
-        if let Some(existing) = resolved.get(&name) {
-            if existing != &chosen {
-                resolution.conflicts.push(Conflict {
-                    name: name.clone(),
-                    kept_version: existing.clone(),
-                    rejected_version: chosen.clone(),
-                    requested_range: range.clone(),
-                });
-            }
-            if let Some(entry) = index.packages.get(&name).and_then(|v| v.get(&chosen)) {
-                for (dep_name, dep_range) in &entry.dependencies {
-                    queue.push_back((dep_name.clone(), dep_range.clone(), DepKind::Required));
+            if let Some((peer_version, fresh)) =
+                peer_version_for(&name, &range, index, &mut choices, &mut resolution.packages)
+            {
+                if fresh {
+                    resolution.auto_installed.insert(name.clone());
                 }
+                resolution
+                    .edges
+                    .entry(context)
+                    .or_default()
+                    .insert(name, peer_version);
             }
             continue;
         }
 
-        resolved.insert(name.clone(), chosen.clone());
-        let Some(entry) = index.packages.get(&name).and_then(|v| v.get(&chosen)) else {
+        let Some(chosen) = choose_version(&name, &range, index, &mut choices) else {
+            let reason = match kind {
+                DepKind::Optional => SkippedReason::OptionalNotSatisfiable,
+                _ => skip_reason_for(&name, &range, index),
+            };
+            resolution.skipped.push(Skipped {
+                name,
+                range,
+                reason,
+            });
+            continue;
+        };
+
+        resolution.packages.insert((name.clone(), chosen.clone()));
+        resolution
+            .edges
+            .entry(context)
+            .or_default()
+            .insert(name.clone(), chosen.clone());
+        let instance = format!("{name}@{chosen}");
+        let Some(entry) = index.entry(&name, &chosen) else {
             continue;
         };
         for (dep_name, dep_range) in &entry.dependencies {
-            queue.push_back((dep_name.clone(), dep_range.clone(), DepKind::Required));
+            queue.push_back((
+                instance.clone(),
+                dep_name.clone(),
+                dep_range.clone(),
+                DepKind::Required,
+            ));
         }
         for (dep_name, dep_range) in &entry.optional_dependencies {
-            queue.push_back((dep_name.clone(), dep_range.clone(), DepKind::Optional));
+            queue.push_back((
+                instance.clone(),
+                dep_name.clone(),
+                dep_range.clone(),
+                DepKind::Optional,
+            ));
         }
         for (dep_name, dep_range) in &entry.peer_dependencies {
-            resolution.peer_requests.push(PeerRequest {
-                name: dep_name.clone(),
-                range: dep_range.clone(),
-                required_by: name.clone(),
-            });
+            queue.push_back((
+                instance.clone(),
+                dep_name.clone(),
+                dep_range.clone(),
+                DepKind::Peer,
+            ));
         }
     }
 
-    resolution.packages = resolved;
     resolution
 }
+
+/// Picks the highest version of `name` satisfying `range`, memoized per
+/// `(name, range)` so identical requests share one version.
+fn choose_version(
+    name: &str,
+    range: &str,
+    index: &RegistryIndex,
+    choices: &mut BTreeMap<(String, String), Option<String>>,
+) -> Option<String> {
+    let key = (name.to_string(), range.to_string());
+    if let Some(cached) = choices.get(&key) {
+        return cached.clone();
+    }
+    let entries = index.packages.get(name)?;
+    let mut candidates: Vec<&Version> = entries
+        .values()
+        .map(|entry| &entry.version)
+        .filter(|version| semver_ext::satisfies_strict(version, range))
+        .collect();
+    candidates.sort();
+    let chosen = candidates.pop().map(|version| version.to_string());
+    choices.insert(key, chosen.clone());
+    chosen
+}
+
+/// Picks a peer version for `context`: the highest already-chosen instance
+/// satisfying the range, or a freshly chosen one that joins the graph.
+fn peer_version_for(
+    name: &str,
+    range: &str,
+    index: &RegistryIndex,
+    choices: &mut BTreeMap<(String, String), Option<String>>,
+    packages: &mut BTreeSet<(String, String)>,
+) -> Option<(String, bool)> {
+    let mut existing: Vec<Version> = packages
+        .iter()
+        .filter(|(package_name, _)| package_name == name)
+        .filter_map(|(_, version)| Version::parse(version).ok())
+        .filter(|version| semver_ext::satisfies_strict(version, range))
+        .collect();
+    existing.sort();
+    if let Some(best) = existing.pop() {
+        return Some((best.to_string(), false));
+    }
+    let chosen = choose_version(name, range, index, choices)?;
+    packages.insert((name.to_string(), chosen.clone()));
+    Some((chosen, true))
+}
+
+fn skip_reason_for(name: &str, range: &str, index: &RegistryIndex) -> SkippedReason {
+    if !index.packages.contains_key(name) {
+        return SkippedReason::UnknownPackage;
+    }
+    if !range_parsable(range) {
+        return SkippedReason::InvalidRange(String::from("range syntax is not valid npm"));
+    }
+    SkippedReason::NoMatchingVersion
+}
+
+fn range_parsable(range: &str) -> bool {
+    range.split(" || ").any(|part| {
+        let part = part.trim();
+        if part.is_empty() {
+            return true;
+        }
+        if let Some((lower, upper)) = part.split_once(" - ") {
+            return RangeParse::parse(format!(">={lower}")).is_ok()
+                && RangeParse::parse(format!("<={upper}")).is_ok();
+        }
+        part.split_whitespace()
+            .all(|comparator| RangeParse::parse(comparator).is_ok())
+    })
+}
+
+use node_semver::Range as RangeParse;

@@ -21,6 +21,19 @@ pub struct Lockfile {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     /// Peer-joined dependency views, keyed as `name@version`.
     pub snapshots: BTreeMap<String, SnapshotRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Resolution settings the lockfile was produced with.
+    pub settings: Option<Settings>,
+}
+
+/// The resolution settings recorded next to the lockfile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    /// Peer dependencies are installed automatically.
+    pub auto_install_peers: bool,
+    /// Links are excluded from the lockfile.
+    pub exclude_links_from_lockfile: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -29,17 +29,16 @@ pub use lifecycle::{
 };
 pub use lockfile::{
     DependencyEntry, ImporterEntry, LOCKFILE_VERSION, Lockfile, LockfileError, PackageRecord,
-    ResolutionInfo, SnapshotRecord, parse_lockfile, write_lockfile,
+    ResolutionInfo, Settings, SnapshotRecord, parse_lockfile, write_lockfile,
 };
 pub use manifest::{ManifestFile, PackageManifest};
 pub use node_modules::{AssembleError, AssembledPackage, assemble, create_alias, link_into};
 pub use package::PackageJson;
 pub use registry::{PackageEntry, RegistryIndex};
 pub use resolution::{
-    Conflict, PeerRequest, Resolution, Skipped, SkippedReason, WorkspaceLink, resolve,
-    resolve_with_workspaces,
+    PeerRequest, Resolution, Skipped, SkippedReason, WorkspaceLink, resolve_graph,
 };
-pub use semver_ext::{parse_range, parse_version, satisfies};
+pub use semver_ext::{parse_range, parse_version, satisfies, satisfies_strict};
 pub use store::{ContentStore, sha256_hex};
 pub use tarball::{TarballError, UnpackedTarball, ssri_sha512, unpack_tarball};
 pub use workspaces::{WorkspacePackage, discover, patterns_for_project};

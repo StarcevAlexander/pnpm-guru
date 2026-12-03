@@ -86,15 +86,6 @@ fn real_main() -> Result<ExitCode, String> {
             skipped.name, skipped.range, skipped.reason
         );
     }
-    for conflict in &report.conflicts {
-        println!(
-            "! {} kept {} rejected {} (requested {})",
-            conflict.name,
-            conflict.kept_version,
-            conflict.rejected_version,
-            conflict.requested_range
-        );
-    }
     println!(
         "{} packages installed, lockfile {}",
         report.installed.len(),

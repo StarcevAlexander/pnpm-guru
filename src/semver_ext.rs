@@ -69,6 +69,78 @@ pub fn satisfies(version: &Version, range: &str) -> bool {
         .any(|part| or_part_matches(version, part))
 }
 
+/// Applies npm's prerelease rule on top of [`satisfies`]: a prerelease
+/// version satisfies the range only when the clause that matches it carries
+/// a prerelease comparator with the same `major.minor.patch` tuple.
+///
+/// Comparator matching for prerelease candidates is implemented here rather
+/// than delegated: `node-semver` rewrites prerelease comparators into bound
+/// pairs that also reject tuple-matching prerelease versions.
+pub fn satisfies_strict(version: &Version, range: &str) -> bool {
+    if !version.is_prerelease() {
+        return satisfies(version, range);
+    }
+    range.split(" || ").any(|part| {
+        let part = part.trim();
+        let matched = if let Some((lower, upper)) = part.split_once(" - ") {
+            comparator_strict(version, &format!(">={}", lower.trim()))
+                && comparator_strict(version, &format!("<={}", upper.trim()))
+        } else {
+            part.split_whitespace()
+                .all(|comparator| comparator_strict(version, comparator))
+        };
+        matched && clause_allows_prerelease(version, part)
+    })
+}
+
+fn split_operator(token: &str) -> (&str, &str) {
+    for prefix in [">=", "<=", ">", "<", "=", "^", "~"] {
+        if let Some(rest) = token.strip_prefix(prefix) {
+            return (prefix, rest);
+        }
+    }
+    ("", token)
+}
+
+fn comparator_strict(version: &Version, token: &str) -> bool {
+    let (operator, raw) = split_operator(token.trim());
+    let Ok(target) = Version::parse(raw) else {
+        return Range::parse(token)
+            .map(|range| range.satisfies(version))
+            .unwrap_or(false);
+    };
+    match operator {
+        ">" => version > &target,
+        ">=" => version >= &target,
+        "<" => version < &target,
+        "<=" => version <= &target,
+        "^" => version >= &target && version.major == target.major,
+        "~" => version >= &target && version.major == target.major && version.minor == target.minor,
+        _ => !(version < &target) && !(version > &target),
+    }
+}
+
+fn clause_allows_prerelease(version: &Version, part: &str) -> bool {
+    let part = part.trim();
+    let mut tokens: Vec<&str> = Vec::new();
+    if let Some((lower, upper)) = part.split_once(" - ") {
+        tokens.push(lower.trim());
+        tokens.push(upper.trim());
+    } else {
+        tokens.extend(part.split_whitespace());
+    }
+    tokens.iter().any(|token| {
+        let stripped = token.trim_start_matches(|c: char| "^~>=< *".contains(c));
+        let Ok(comparator) = Version::parse(stripped) else {
+            return false;
+        };
+        comparator.is_prerelease()
+            && comparator.major == version.major
+            && comparator.minor == version.minor
+            && comparator.patch == version.patch
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +190,46 @@ mod tests {
     #[test]
     fn invalid_range_is_reported() {
         assert!(parse_range("not-a-range").is_err());
+    }
+
+    #[test]
+    fn plain_ranges_reject_prerelease_versions() {
+        assert!(!satisfies_strict(
+            &parse_version("1.3.0-alpha.1").unwrap(),
+            "^1.2.3"
+        ));
+        assert!(!satisfies_strict(
+            &parse_version("2.0.0-rc.1").unwrap(),
+            "^1.2.3 || ^2.0.0"
+        ));
+        assert!(satisfies_strict(&parse_version("1.4.2").unwrap(), "^1.2.3"));
+    }
+
+    #[test]
+    fn prerelease_comparator_of_same_tuple_admits_prereleases() {
+        assert!(satisfies_strict(
+            &parse_version("1.2.3-beta.4").unwrap(),
+            "^1.2.3-beta.2"
+        ));
+        assert!(!satisfies_strict(
+            &parse_version("1.2.4-alpha").unwrap(),
+            "^1.2.3-beta.2"
+        ));
+        assert!(satisfies_strict(
+            &parse_version("2.0.0-rc.1").unwrap(),
+            "^1.2.3 || ^2.0.0-rc.0"
+        ));
+    }
+
+    #[test]
+    fn hyphen_prerelease_gate_follows_the_bounds() {
+        assert!(satisfies_strict(
+            &parse_version("2.2.0-beta.5").unwrap(),
+            "2.2.0-beta - 2.9.9"
+        ));
+        assert!(!satisfies_strict(
+            &parse_version("2.5.0-beta.1").unwrap(),
+            "2.2.0-beta - 2.9.9"
+        ));
     }
 }
